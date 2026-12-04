@@ -236,18 +236,22 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 const PBSDefaultPort = "8007"
 
 // SameServer reports whether two server URLs identify the same API endpoint.
-// It follows the endpoint implied by the URL as dialed: omitted HTTPS ports
-// resolve to 443 for PVE/PDM and to PBS's configured API port, 8007. Trailing
-// slashes are ignored.
+// It follows the endpoint implied by the URL as dialed: omitted HTTPS/HTTP
+// ports resolve to 443/80 for PVE/PDM, while PBS uses its configured API port,
+// 8007, regardless of scheme. Trailing slashes are ignored.
 func SameServer(provider, a, b string) bool {
-	na, oka := normalizeServer(provider, a)
-	nb, okb := normalizeServer(provider, b)
+	return sameServerEndpoint(provider, a, provider, b)
+}
+
+func sameServerEndpoint(providerA, a, providerB, b string) bool {
+	na, oka := normalizeServer(providerA, a)
+	nb, okb := normalizeServer(providerB, b)
 	return oka && okb && na == nb
 }
 
 // normalizeServer canonicalizes the URL endpoint that the request transport
-// will dial. PVE/PDM request URLs are left unchanged, so HTTPS's implicit port
-// is 443; PBS URLs instead receive an explicit 8007 default before dialing.
+// will dial. PVE/PDM use the scheme's implicit HTTP(S) port; PBS URLs instead
+// receive an explicit 8007 default before dialing, regardless of scheme.
 func normalizeServer(provider, server string) (string, bool) {
 	server = strings.TrimSpace(server)
 	if server == "" {
@@ -260,10 +264,19 @@ func normalizeServer(provider, server string) (string, bool) {
 	u.Scheme = strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		provider = "pve"
+	}
 	if port == "" {
-		switch strings.ToLower(strings.TrimSpace(provider)) {
+		switch provider {
 		case "pve", "pdm":
-			port = "443"
+			switch u.Scheme {
+			case "https":
+				port = "443"
+			case "http":
+				port = "80"
+			}
 		case "pbs":
 			port = PBSDefaultPort
 		}

@@ -56,7 +56,7 @@ func TestConfigSetServerClearsHeadersAndWarns(t *testing.T) {
 	if setErr != nil {
 		t.Fatal(setErr)
 	}
-	for _, want := range []string{"profile \"home\" server changed", "saved custom headers were cleared", "pc config header set"} {
+	for _, want := range []string{"profile \"home\" endpoint changed (server or provider)", "saved custom headers were cleared", "pc config header set"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("warning %q does not contain %q", stderr, want)
 		}
@@ -67,6 +67,74 @@ func TestConfigSetServerClearsHeadersAndWarns(t *testing.T) {
 	}
 	if got := f.Profiles["home"].Headers; len(got) != 0 {
 		t.Errorf("headers after config set = %#v, want none", got)
+	}
+}
+
+func TestConfigSetProviderClearsHeadersAndWarns(t *testing.T) {
+	path := withTempConfig(t)
+	if err := config.Save(path, &config.File{
+		Profiles: map[string]config.Profile{
+			"home": {
+				Provider: "pbs",
+				Server:   "https://backup.example",
+				Headers:  config.Headers{"X-Project": "internal"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var setErr error
+	stderr := captureStderr(t, func() {
+		_, setErr = runCLI(t, "config", "set", "profiles.home.provider", "pve")
+	})
+	if setErr != nil {
+		t.Fatal(setErr)
+	}
+	for _, want := range []string{"profile \"home\" endpoint changed (server or provider)", "saved custom headers were cleared", "pc config header set"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("warning %q does not contain %q", stderr, want)
+		}
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers; len(got) != 0 {
+		t.Errorf("headers after provider change = %#v, want none", got)
+	}
+}
+
+func TestConfigSetProviderKeepsHeadersForSameEndpoint(t *testing.T) {
+	path := withTempConfig(t)
+	if err := config.Save(path, &config.File{
+		Profiles: map[string]config.Profile{
+			"home": {
+				Provider: "pve",
+				Server:   "https://pve.example",
+				Headers:  config.Headers{"X-Project": "internal"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var setErr error
+	stderr := captureStderr(t, func() {
+		_, setErr = runCLI(t, "config", "set", "profiles.home.provider", "pdm")
+	})
+	if setErr != nil {
+		t.Fatal(setErr)
+	}
+	if strings.Contains(stderr, "saved custom headers were cleared") {
+		t.Errorf("unexpected cleared-header warning: %q", stderr)
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers["X-Project"]; got != "internal" {
+		t.Errorf("X-Project = %q, want internal", got)
 	}
 }
 

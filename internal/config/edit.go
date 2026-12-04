@@ -59,15 +59,15 @@ func GetValue(path, dotted string) (string, error) {
 
 // SetValue sets a dotted key to a string value in the config file at path,
 // creating intermediate maps as needed, and writes it back. It reports whether
-// saved headers were cleared because a profile's server endpoint changed.
+// saved headers were cleared because a profile's effective endpoint changed.
 func SetValue(path, dotted, value string) (clearedHeaders bool, err error) {
 	m, err := loadMap(path)
 	if err != nil {
 		return false, err
 	}
 	keys := strings.Split(dotted, ".")
-	if isProfileServerPath(keys) {
-		clearedHeaders = clearHeadersForServerChange(m, keys[1], value)
+	if isProfileEndpointPath(keys) {
+		clearedHeaders = clearHeadersForEndpointChange(m, keys[1], keys[2], value)
 	}
 	cur := m
 	for _, k := range keys[:len(keys)-1] {
@@ -90,11 +90,11 @@ func SetValue(path, dotted, value string) (clearedHeaders bool, err error) {
 	return clearedHeaders, nil
 }
 
-func isProfileServerPath(keys []string) bool {
-	return len(keys) == 3 && keys[0] == "profiles" && keys[1] != "" && keys[2] == "server"
+func isProfileEndpointPath(keys []string) bool {
+	return len(keys) == 3 && keys[0] == "profiles" && keys[1] != "" && (keys[2] == "server" || keys[2] == "provider")
 }
 
-func clearHeadersForServerChange(m map[string]any, profileName, newServer string) bool {
+func clearHeadersForEndpointChange(m map[string]any, profileName, field, newValue string) bool {
 	profiles, ok := m["profiles"].(map[string]any)
 	if !ok {
 		return false
@@ -104,8 +104,14 @@ func clearHeadersForServerChange(m map[string]any, profileName, newServer string
 		return false
 	}
 	oldServer, _ := profile["server"].(string)
-	provider, _ := profile["provider"].(string)
-	if SameServer(provider, oldServer, newServer) {
+	oldProvider, _ := profile["provider"].(string)
+	newServer, newProvider := oldServer, oldProvider
+	if field == "server" {
+		newServer = newValue
+	} else {
+		newProvider = newValue
+	}
+	if sameServerEndpoint(oldProvider, oldServer, newProvider, newServer) {
 		return false
 	}
 	value, exists := profile["headers"]

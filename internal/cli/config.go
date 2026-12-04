@@ -246,7 +246,7 @@ func newConfigSetCmd() *cobra.Command {
 			}
 			if clearedHeaders {
 				profileName := strings.Split(args[0], ".")[1]
-				fmt.Fprintf(stderrWriter(), "[pc] warning: profile %q server changed; saved custom headers were cleared because they were bound to the previous server; re-run `pc config header set` to bind headers to the new server\n", profileName)
+				fmt.Fprintf(stderrWriter(), "[pc] warning: profile %q endpoint changed (server or provider); saved custom headers were cleared because they were bound to the previous endpoint; re-run pc config header set to bind headers to the new endpoint\n", profileName)
 			}
 			return nil
 		},
