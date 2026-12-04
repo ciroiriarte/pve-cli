@@ -35,6 +35,41 @@ func TestConfigSetGetRoundTrip(t *testing.T) {
 	}
 }
 
+func TestConfigSetServerClearsHeadersAndWarns(t *testing.T) {
+	path := withTempConfig(t)
+	if err := config.Save(path, &config.File{
+		Profiles: map[string]config.Profile{
+			"home": {
+				Provider: "pve",
+				Server:   "https://old.example",
+				Headers:  config.Headers{"X-Project": "internal"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var setErr error
+	stderr := captureStderr(t, func() {
+		_, setErr = runCLI(t, "config", "set", "profiles.home.server", "https://new.example")
+	})
+	if setErr != nil {
+		t.Fatal(setErr)
+	}
+	for _, want := range []string{"profile \"home\" server changed", "saved custom headers were cleared", "pc config header set"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("warning %q does not contain %q", stderr, want)
+		}
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers; len(got) != 0 {
+		t.Errorf("headers after config set = %#v, want none", got)
+	}
+}
+
 func TestAuthLoginWritesProfileAndKeyring(t *testing.T) {
 	keyring.MockInit() // in-memory keyring
 	path := withTempConfig(t)

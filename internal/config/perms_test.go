@@ -73,8 +73,11 @@ func wantPerm(t *testing.T, path string, want os.FileMode) {
 func TestWriteTightensPreexistingPerms(t *testing.T) {
 	skipOnWindows(t)
 	for name, write := range map[string]func(string) error{
-		"Save":     func(p string) error { return Save(p, &File{CurrentContext: "x"}) },
-		"SetValue": func(p string) error { return SetValue(p, "current_context", "x") },
+		"Save": func(p string) error { return Save(p, &File{CurrentContext: "x"}) },
+		"SetValue": func(p string) error {
+			_, err := SetValue(p, "current_context", "x")
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PVE_CLI_CONFIG", "") // no override: the default managed location

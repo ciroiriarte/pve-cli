@@ -19,6 +19,19 @@ var reservedHeaders = map[string]struct{}{
 // Headers is the transport-neutral representation of custom HTTP headers.
 type Headers map[string]string
 
+// SensitiveHeaderName reports whether an HTTP header name commonly carries
+// credentials or other sensitive values that should be redacted in aggregate
+// config output.
+func SensitiveHeaderName(name string) bool {
+	name = strings.ToLower(name)
+	for _, marker := range []string{"authorization", "cookie", "token", "secret", "key", "password", "signature", "auth"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // HeaderFromMap converts transport-neutral headers to net/http's multi-value
 // representation. Header names should already have been validated and
 // canonicalized by ResolveHeaders or NormalizeHeaders.

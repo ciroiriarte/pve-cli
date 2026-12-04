@@ -82,7 +82,7 @@ func newConfigViewCmd() *cobra.Command {
 					f.Profiles[name] = p
 				}
 				for headerName := range p.Headers {
-					if sensitiveHeaderName(headerName) {
+					if config.SensitiveHeaderName(headerName) {
 						p.Headers[headerName] = "***redacted***"
 						f.Profiles[name] = p
 					}
@@ -96,16 +96,6 @@ func newConfigViewCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func sensitiveHeaderName(name string) bool {
-	name = strings.ToLower(name)
-	for _, marker := range []string{"authorization", "cookie", "token", "secret", "key", "password", "signature", "auth"} {
-		if strings.Contains(name, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func newConfigHeaderCmd(a *app) *cobra.Command {
@@ -250,7 +240,15 @@ func newConfigSetCmd() *cobra.Command {
 		Example: "  pc config set current_context home\n  pc config set profiles.home.server https://pve1:8006",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return config.SetValue(config.DefaultPath(), args[0], args[1])
+			clearedHeaders, err := config.SetValue(config.DefaultPath(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if clearedHeaders {
+				profileName := strings.Split(args[0], ".")[1]
+				fmt.Fprintf(stderrWriter(), "[pc] warning: profile %q server changed; saved custom headers were cleared because they were bound to the previous server; re-run `pc config header set` to bind headers to the new server\n", profileName)
+			}
+			return nil
 		},
 	}
 }
@@ -327,7 +325,8 @@ func newContextCmd(a *app) *cobra.Command {
 				if _, ok := f.Contexts[args[0]]; !ok {
 					return fmt.Errorf("context %q not found", args[0])
 				}
-				return config.SetValue(config.DefaultPath(), "current_context", args[0])
+				_, err = config.SetValue(config.DefaultPath(), "current_context", args[0])
+				return err
 			},
 		},
 	)
