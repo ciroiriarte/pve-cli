@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -46,6 +48,7 @@ func newConfigCmd(a *app) *cobra.Command {
 		newConfigPathCmd(),
 		newConfigGetCmd(),
 		newConfigSetCmd(),
+		newConfigHeaderCmd(a),
 		newConfigInitCmd(),
 		newConfigTestAuthCmd(a),
 	)
@@ -79,6 +82,12 @@ func newConfigViewCmd() *cobra.Command {
 					p.Auth.Secret = "***redacted***"
 					f.Profiles[name] = p
 				}
+				for headerName := range p.Headers {
+					if sensitiveHeaderName(headerName) {
+						p.Headers[headerName] = "***redacted***"
+						f.Profiles[name] = p
+					}
+				}
 			}
 			b, err := yaml.Marshal(f)
 			if err != nil {
@@ -88,6 +97,113 @@ func newConfigViewCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func sensitiveHeaderName(name string) bool {
+	name = strings.ToLower(name)
+	for _, marker := range []string{"authorization", "cookie", "token", "secret", "key", "password", "signature", "auth"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func newConfigHeaderCmd(a *app) *cobra.Command {
+	cmd := &cobra.Command{Use: "header", Short: "Manage custom HTTP headers on the selected profile"}
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "list",
+			Short: "List headers on the selected profile",
+			Args:  cobra.NoArgs,
+			RunE: func(_ *cobra.Command, _ []string) error {
+				_, profileName, profile, err := selectedHeaderProfile(a)
+				if err != nil {
+					return err
+				}
+				headers, err := config.NormalizeHeaders(profile.Headers, fmt.Sprintf("profile %q headers", profileName))
+				if err != nil {
+					return err
+				}
+				names := make([]string, 0, len(headers))
+				for name := range headers {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				for _, name := range names {
+					fmt.Fprintf(os.Stdout, "%s: %s\n", name, headers[name])
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "set <Name: value>",
+			Short: "Set a custom header on the selected profile",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				f, profileName, profile, err := selectedHeaderProfile(a)
+				if err != nil {
+					return err
+				}
+				name, value, err := config.ParseHeaderLine(args[0], "pc config header set")
+				if err != nil {
+					return err
+				}
+				headers, err := config.NormalizeHeaders(profile.Headers, fmt.Sprintf("profile %q headers", profileName))
+				if err != nil {
+					return err
+				}
+				headers[name] = value
+				profile.Headers = headers
+				f.Profiles[profileName] = profile
+				return config.Save(config.DefaultPath(), f)
+			},
+		},
+		&cobra.Command{
+			Use:   "remove <name>",
+			Short: "Remove a custom header (idempotent if absent)",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				f, profileName, profile, err := selectedHeaderProfile(a)
+				if err != nil {
+					return err
+				}
+				name, err := config.CanonicalHeaderName(args[0], "pc config header remove")
+				if err != nil {
+					return err
+				}
+				for existing := range profile.Headers {
+					canonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
+					if err == nil && canonical == name {
+						delete(profile.Headers, existing)
+					}
+				}
+				f.Profiles[profileName] = profile
+				return config.Save(config.DefaultPath(), f)
+			},
+		},
+	)
+	return cmd
+}
+
+func selectedHeaderProfile(a *app) (*config.File, string, config.Profile, error) {
+	path := config.DefaultPath()
+	f, err := config.Load(path)
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	name, err := config.SelectedProfileName(f, a.overrides())
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	if name == "" {
+		return nil, "", config.Profile{}, fmt.Errorf("no profile selected; use --profile/--context or set PVE_CLI_PROFILE/PVE_CLI_CONTEXT/current_context")
+	}
+	profile, ok := f.Profiles[name]
+	if !ok {
+		return nil, "", config.Profile{}, fmt.Errorf("profile %q not found in config", name)
+	}
+	return f, name, profile, nil
 }
 
 func newConfigGetCmd() *cobra.Command {
@@ -400,7 +516,12 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			}
 
 			if auth.Type == "ticket" {
-				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure); err != nil {
+				existing := f.Profiles[profile]
+				headers, err := config.ResolveHeaders(existing.Headers, profile, a.headers)
+				if err != nil {
+					return err
+				}
+				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure, headers); err != nil {
 					return err
 				}
 			}
@@ -412,7 +533,12 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				auth.SecretRef = fmt.Sprintf("keyring://%s/%s", keyringService, profile)
 			}
 
-			prof := config.Profile{Provider: orElse(provider, "pve"), Server: server, Auth: auth}
+			prof := config.Profile{
+				Provider: orElse(provider, "pve"),
+				Server:   server,
+				Auth:     auth,
+				Headers:  f.Profiles[profile].Headers,
+			}
 			prof.TLS.Fingerprint = fingerprint
 			if insecure {
 				verify := false
@@ -462,7 +588,7 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 // saved) and a two-factor ticket is cached for later commands. A server that
 // can't be reached only warns, like the certificate probe. Non-interactive
 // logins without a code stay offline, as before.
-func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool) error {
+func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool, headers http.Header) error {
 	// A TOTP code expires in seconds, so argv is acceptable for it; a typed
 	// response such as recovery:<key> stays valid until used, so warn (§7:
 	// security warnings go to stderr and are not TTY-gated).
@@ -486,7 +612,7 @@ func verifyTicketLogin(ctx context.Context, provider, server, user, password, ot
 	if otp == "" && prompt == nil {
 		return nil
 	}
-	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0)
+	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0, headers)
 	if err != nil {
 		return err
 	}

@@ -14,9 +14,11 @@ import (
 
 func TestDialWebsocketAuthAndUpgrade(t *testing.T) {
 	var sawAuth string
+	var sawCustom string
 	up := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
+		sawCustom = r.Header.Get("X-Console-Route")
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -30,7 +32,7 @@ func TestDialWebsocketAuthAndUpgrade(t *testing.T) {
 	defer srv.Close()
 
 	tok, _ := auth.NewToken("root@pam!cli", "secret")
-	cl, err := New(Options{BaseURL: srv.URL, Auth: tok})
+	cl, err := New(Options{BaseURL: srv.URL, Auth: tok, Headers: http.Header{"x-console-route": {"proxy-a"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +45,9 @@ func TestDialWebsocketAuthAndUpgrade(t *testing.T) {
 
 	if sawAuth != "PVEAPIToken=root@pam!cli=secret" {
 		t.Errorf("upgrade request missing token auth header; got %q", sawAuth)
+	}
+	if sawCustom != "proxy-a" {
+		t.Errorf("upgrade request custom header = %q, want proxy-a", sawCustom)
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
 		t.Fatal(err)

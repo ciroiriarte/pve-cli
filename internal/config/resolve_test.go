@@ -67,6 +67,75 @@ func TestFlagOverridesEnv(t *testing.T) {
 	}
 }
 
+func TestResolveHeadersPrecedenceAndCanonicalization(t *testing.T) {
+	t.Setenv("PVE_CLI_HEADERS", "X-Shared: from env\nX-Env-Only: env")
+	f := baseFile()
+	p := f.Profiles["homelab"]
+	p.Headers = map[string]string{"x-shared": "from profile", "X-Profile-Only": "profile"}
+	f.Profiles["homelab"] = p
+
+	s, err := Resolve(f, Overrides{Headers: []string{"x-SHARED: from flag", "X-Flag-Only: flag"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"X-Shared": "from flag", "X-Env-Only": "env", "X-Profile-Only": "profile", "X-Flag-Only": "flag",
+	} {
+		if got := s.Headers.Get(name); got != want {
+			t.Errorf("header %s = %q, want %q", name, got, want)
+		}
+	}
+	for name := range s.Headers {
+		if name != "X-Shared" && name != "X-Env-Only" && name != "X-Profile-Only" && name != "X-Flag-Only" {
+			t.Errorf("header name %q was not canonicalized", name)
+		}
+	}
+}
+
+func TestResolveHeadersRejectReservedAndMalformedInput(t *testing.T) {
+	t.Run("profile reserved", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "")
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.Headers = map[string]string{"authorization": "not allowed"}
+		f.Profiles["homelab"] = p
+		_, err := Resolve(f, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), `profile "homelab" headers`) || !strings.Contains(err.Error(), `"authorization"`) {
+			t.Fatalf("expected profile reserved-header error, got %v", err)
+		}
+	})
+	t.Run("env reserved", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "Cookie: nope")
+		_, err := Resolve(baseFile(), Overrides{})
+		if err == nil || !strings.Contains(err.Error(), "PVE_CLI_HEADERS") || !strings.Contains(err.Error(), "Cookie") {
+			t.Fatalf("expected env reserved-header error, got %v", err)
+		}
+	})
+	t.Run("flag reserved", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "")
+		_, err := Resolve(baseFile(), Overrides{Headers: []string{"Content-Type: nope"}})
+		if err == nil || !strings.Contains(err.Error(), "--header flag") || !strings.Contains(err.Error(), "Content-Type") {
+			t.Fatalf("expected flag reserved-header error, got %v", err)
+		}
+	})
+	t.Run("malformed env", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "not a header")
+		_, err := Resolve(baseFile(), Overrides{})
+		if err == nil || !strings.Contains(err.Error(), "PVE_CLI_HEADERS line 1") || !strings.Contains(err.Error(), "malformed") {
+			t.Fatalf("expected source-named malformed-header error, got %v", err)
+		}
+	})
+	t.Run("invalid names and values", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "")
+		for _, line := range []string{"Bad Name: value", "X-Test: a\r\nb", "X-Test: a\x00b"} {
+			_, err := Resolve(baseFile(), Overrides{Headers: []string{line}})
+			if err == nil || !strings.Contains(err.Error(), "--header flag") {
+				t.Errorf("Resolve(%q) error = %v, want source-named validation error", line, err)
+			}
+		}
+	})
+}
+
 func TestUnknownProfileErrors(t *testing.T) {
 	if _, err := Resolve(baseFile(), Overrides{Profile: "nope"}); err == nil {
 		t.Fatal("expected error for unknown profile")

@@ -108,7 +108,7 @@ func NewClient(s *config.Settings, debug bool) (*transport.Client, error) {
 		}
 		ap = t
 	case "ticket":
-		hc, err := transport.NewHTTPClient(tlsCfg, 0)
+		hc, err := transport.NewHTTPClient(tlsCfg, 0, s.Headers)
 		if err != nil {
 			return nil, err
 		}
@@ -132,6 +132,7 @@ func NewClient(s *config.Settings, debug bool) (*transport.Client, error) {
 		UserAgent: "pve-cli",
 		RateQPS:   s.RateQPS,
 		Burst:     s.RateBurst,
+		Headers:   s.Headers,
 	})
 }
 

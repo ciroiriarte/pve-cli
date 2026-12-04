@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,7 +76,8 @@ func TestConfigViewRedactsInlineSecret(t *testing.T) {
 	if err := config.Save(path, &config.File{
 		Profiles: map[string]config.Profile{
 			"x": {Provider: "pve", Server: "https://h:8006",
-				Auth: config.AuthConfig{Type: "token", TokenID: "a!b", Secret: "PLAINTEXT"}},
+				Auth:    config.AuthConfig{Type: "token", TokenID: "a!b", Secret: "PLAINTEXT"},
+				Headers: map[string]string{"X-API-Token": "TOKENVALUE", "X-API-Key": "KEYVALUE", "X-Proxy-Project": "visible-value"}},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -83,11 +86,108 @@ func TestConfigViewRedactsInlineSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "PLAINTEXT") {
-		t.Errorf("config view leaked the secret:\n%s", out)
+	for _, secret := range []string{"PLAINTEXT", "TOKENVALUE", "KEYVALUE"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("config view leaked %s:\n%s", secret, out)
+		}
 	}
 	if !strings.Contains(out, "redacted") {
 		t.Errorf("expected redaction marker:\n%s", out)
+	}
+	if !strings.Contains(out, "visible-value") {
+		t.Errorf("non-sensitive header value should remain visible:\n%s", out)
+	}
+}
+
+func TestConfigHeaderCommandsPersistAndSelectProfile(t *testing.T) {
+	path := withTempConfig(t)
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts: map[string]config.Context{
+			"home": {Profile: "home-profile"},
+			"corp": {Profile: "corp-profile"},
+		},
+		Profiles: map[string]config.Profile{
+			"home-profile": {Provider: "pve", Server: "https://home:8006"},
+			"corp-profile": {Provider: "pve", Server: "https://corp:8006"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runCLI(t, "config", "header", "set", "x-zebra: z"); err != nil {
+		t.Fatalf("set on current profile: %v", err)
+	}
+	if _, err := runCLI(t, "config", "header", "set", "x-alpha: a home"); err != nil {
+		t.Fatalf("set second current-profile header: %v", err)
+	}
+	if _, err := runCLI(t, "--context", "corp", "config", "header", "set", "x-alpha: a"); err != nil {
+		t.Fatalf("set on selected context: %v", err)
+	}
+	list, err := runCLI(t, "config", "header", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list != "X-Alpha: a home\nX-Zebra: z\n" {
+		t.Errorf("current profile headers = %q, want canonical sorted headers", list)
+	}
+
+	t.Setenv("PVE_CLI_PROFILE", "corp-profile")
+	list, err = runCLI(t, "config", "header", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list != "X-Alpha: a\n" {
+		t.Errorf("env-selected profile headers = %q", list)
+	}
+	t.Setenv("PVE_CLI_PROFILE", "")
+
+	if _, err := runCLI(t, "--context", "corp", "config", "header", "remove", "x-alpha"); err != nil {
+		t.Fatalf("remove header: %v", err)
+	}
+	if _, err := runCLI(t, "--context", "corp", "config", "header", "remove", "X-Alpha"); err != nil {
+		t.Fatalf("idempotent remove: %v", err)
+	}
+
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.Profiles["home-profile"].Headers["X-Zebra"]; !ok {
+		t.Errorf("home header was not persisted: %#v", f.Profiles["home-profile"].Headers)
+	}
+	if len(f.Profiles["corp-profile"].Headers) != 0 {
+		t.Errorf("corp header was not removed: %#v", f.Profiles["corp-profile"].Headers)
+	}
+}
+
+func TestConfigHeaderCommandsRequireSelectedProfile(t *testing.T) {
+	path := withTempConfig(t)
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	if err := config.Save(path, &config.File{Profiles: map[string]config.Profile{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, "config", "header", "list"); err == nil || !strings.Contains(err.Error(), "no profile selected") {
+		t.Fatalf("expected clear no-profile error, got %v", err)
+	}
+}
+
+func TestGlobalHeaderFlagReachesAPIRequest(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Proxy-Route")
+		_, _ = w.Write([]byte(`{"data":{"version":"test"}}`))
+	}))
+	defer srv.Close()
+	args := append([]string{"--header", "x-proxy-route: front"}, withCreds(srv, "raw", "version")...)
+	if _, err := runCLI(t, args...); err != nil {
+		t.Fatalf("raw version with --header: %v", err)
+	}
+	if got != "front" {
+		t.Errorf("API request custom header = %q, want front", got)
 	}
 }
 
