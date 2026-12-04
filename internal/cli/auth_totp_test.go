@@ -247,7 +247,12 @@ func TestAuthLoginReloadsHeadersBeforeSaving(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{"username":"ops@pve","ticket":"PVE:ops@pve:6560A2B1::full","CSRFPreventionToken":"c"}}`))
 	})
 	ts := httptest.NewServer(mux)
-	defer ts.Close()
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		releaseHandler()
+		ts.Close()
+	})
 	path := config.DefaultPath()
 	if err := config.Save(path, &config.File{
 		CurrentContext: "tfa",
@@ -292,7 +297,7 @@ func TestAuthLoginReloadsHeadersBeforeSaving(t *testing.T) {
 	if err := config.Save(path, f); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	releaseHandler()
 	result := <-done
 	if result.err != nil {
 		t.Fatalf("auth login: %v (stderr %q)", result.err, result.stderr)

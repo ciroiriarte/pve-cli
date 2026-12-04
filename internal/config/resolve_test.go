@@ -204,8 +204,8 @@ func TestSameServerNormalizesDefaultPortAndTrailingSlash(t *testing.T) {
 	cases := []struct {
 		provider, a, b string
 	}{
-		{"pve", "https://pve.example", "https://PVE.example:8006/"},
-		{"pdm", "https://pdm.example:8006/", "https://pdm.example"},
+		{"pve", "https://pve.example", "https://PVE.example:443/"},
+		{"pdm", "https://pdm.example:443/", "https://pdm.example"},
 		{"pbs", "https://pbs.example", "https://pbs.example:8007///"},
 	}
 	for _, tc := range cases {
@@ -213,8 +213,18 @@ func TestSameServerNormalizesDefaultPortAndTrailingSlash(t *testing.T) {
 			t.Errorf("SameServer(%q, %q, %q) = false, want true", tc.provider, tc.a, tc.b)
 		}
 	}
-	if SameServer("pve", "https://pve.example:8006", "https://pve.example:9443") {
-		t.Error("SameServer considered different ports equal")
+	for _, tc := range []struct {
+		provider, a, b string
+	}{
+		{"pve", "https://pve.example", "https://pve.example:8006"},
+		{"pdm", "https://pdm.example", "https://pdm.example:8006"},
+		{"pve", "https://pve.example:443", "https://pve.example:9443"},
+		{"pdm", "https://pdm.example:443", "https://pdm.example:8006"},
+		{"pbs", "https://pbs.example:8007", "https://pbs.example:9443"},
+	} {
+		if SameServer(tc.provider, tc.a, tc.b) {
+			t.Errorf("SameServer(%q, %q, %q) = true, want false", tc.provider, tc.a, tc.b)
+		}
 	}
 }
 

@@ -96,12 +96,14 @@ bytes and obs-text are allowed. The client reserves `Authorization`,
 `Upgrade`, all `Sec-WebSocket-*` names, `Idempotency-Key`, and
 `X-Idempotency-Key`.
 
-Persisted profile headers are bound to that profile's server. If `--server` or
-`PVE_CLI_SERVER` selects a different server, profile headers are skipped and a
-warning is printed; `PVE_CLI_HEADERS` and `--header` still apply. To use saved
-headers on a new server, first update the profile's `server` (for example with
-`pc config set profiles.<name>.server <url>`), then re-run `pc config header set`
-for that profile.
+Persisted profile headers are bound to that profile's server. Server comparison
+follows the URL endpoint actually dialed: an omitted HTTPS port means 443 for
+PVE/PDM (PBS uses 8007). If `--server` or `PVE_CLI_SERVER` selects a different
+server, profile headers are skipped and a warning is printed;
+`PVE_CLI_HEADERS` and `--header` still apply. Changing a profile's server with
+`pc config set profiles.<name>.server <url>` clears its saved headers in the same
+write because they were bound to the previous endpoint. Re-run
+`pc config header set` afterwards to save headers for the new server.
 
 Manage the selected profile's persisted headers with:
 

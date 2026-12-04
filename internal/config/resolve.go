@@ -236,14 +236,18 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 const PBSDefaultPort = "8007"
 
 // SameServer reports whether two server URLs identify the same API endpoint.
-// It ignores trailing slashes and treats each provider's default port as
-// equivalent to an omitted port.
+// It follows the endpoint implied by the URL as dialed: omitted HTTPS ports
+// resolve to 443 for PVE/PDM and to PBS's configured API port, 8007. Trailing
+// slashes are ignored.
 func SameServer(provider, a, b string) bool {
 	na, oka := normalizeServer(provider, a)
 	nb, okb := normalizeServer(provider, b)
 	return oka && okb && na == nb
 }
 
+// normalizeServer canonicalizes the URL endpoint that the request transport
+// will dial. PVE/PDM request URLs are left unchanged, so HTTPS's implicit port
+// is 443; PBS URLs instead receive an explicit 8007 default before dialing.
 func normalizeServer(provider, server string) (string, bool) {
 	server = strings.TrimSpace(server)
 	if server == "" {
@@ -259,7 +263,7 @@ func normalizeServer(provider, server string) (string, bool) {
 	if port == "" {
 		switch strings.ToLower(strings.TrimSpace(provider)) {
 		case "pve", "pdm":
-			port = "8006"
+			port = "443"
 		case "pbs":
 			port = PBSDefaultPort
 		}
