@@ -80,6 +80,86 @@ func TestSetValueKeepsHeadersWhenProfileServerIsSemanticallySame(t *testing.T) {
 	}
 }
 
+func TestSetValueClearsHeadersWhenProviderChangeChangesEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeProfileWithHeaders(t, path, "https://pbs.example", "pbs")
+
+	cleared, err := SetValue(path, "profiles.home.provider", "pve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("SetValue reported no cleared headers after the provider changed the endpoint")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers; len(got) != 0 {
+		t.Errorf("headers after provider change = %#v, want none", got)
+	}
+}
+
+func TestSetValueKeepsHeadersWhenProviderChangeKeepsEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeProfileWithHeaders(t, path, "https://pve.example", "pve")
+
+	cleared, err := SetValue(path, "profiles.home.provider", "pdm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared {
+		t.Fatal("SetValue reported cleared headers for a provider change with the same endpoint")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers["X-Request-Source"]; got != "source-pc" {
+		t.Errorf("X-Request-Source = %q, want source-pc", got)
+	}
+}
+
+func TestSetValueUsesDefaultProviderWhenCheckingServerChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeProfileWithHeaders(t, path, "https://pve.example", "")
+
+	cleared, err := SetValue(path, "profiles.home.server", "https://pve.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared {
+		t.Fatal("SetValue reported cleared headers for equivalent default-PVE endpoints")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers["X-Request-Source"]; got != "source-pc" {
+		t.Errorf("X-Request-Source = %q, want source-pc", got)
+	}
+}
+
+func TestSetValueClearsHeadersWhenNewEndpointCannotBeParsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeProfileWithHeaders(t, path, "https://pve.example", "pve")
+
+	cleared, err := SetValue(path, "profiles.home.server", "not a URL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("SetValue reported no cleared headers for an unparseable endpoint")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers; len(got) != 0 {
+		t.Errorf("headers after unparseable endpoint change = %#v, want none", got)
+	}
+}
+
 func TestSetValueKeepsHeadersForNonServerKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeProfileWithHeaders(t, path, "https://pve.example", "pve")

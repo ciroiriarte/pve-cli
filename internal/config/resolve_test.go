@@ -206,7 +206,10 @@ func TestSameServerNormalizesDefaultPortAndTrailingSlash(t *testing.T) {
 	}{
 		{"pve", "https://pve.example", "https://PVE.example:443/"},
 		{"pdm", "https://pdm.example:443/", "https://pdm.example"},
+		{"pve", "http://pve.example", "http://PVE.example:80/"},
+		{"pdm", "http://pdm.example:80/", "http://pdm.example"},
 		{"pbs", "https://pbs.example", "https://pbs.example:8007///"},
+		{"pbs", "http://pbs.example", "http://pbs.example:8007"},
 	}
 	for _, tc := range cases {
 		if !SameServer(tc.provider, tc.a, tc.b) {
@@ -218,12 +221,29 @@ func TestSameServerNormalizesDefaultPortAndTrailingSlash(t *testing.T) {
 	}{
 		{"pve", "https://pve.example", "https://pve.example:8006"},
 		{"pdm", "https://pdm.example", "https://pdm.example:8006"},
+		{"pve", "http://pve.example", "http://pve.example:443"},
 		{"pve", "https://pve.example:443", "https://pve.example:9443"},
 		{"pdm", "https://pdm.example:443", "https://pdm.example:8006"},
 		{"pbs", "https://pbs.example:8007", "https://pbs.example:9443"},
+		{"pbs", "http://pbs.example", "http://pbs.example:80"},
 	} {
 		if SameServer(tc.provider, tc.a, tc.b) {
 			t.Errorf("SameServer(%q, %q, %q) = true, want false", tc.provider, tc.a, tc.b)
+		}
+	}
+}
+
+func TestSameServerEndpointUsesEachProvidersDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		providerA, serverA, providerB, serverB string
+		want                                   bool
+	}{
+		{"pve", "https://pve.example", "pdm", "https://pve.example:443", true},
+		{"pbs", "https://pbs.example", "pve", "https://pbs.example", false},
+		{"", "https://pve.example", "pve", "https://pve.example:443", true},
+	} {
+		if got := sameServerEndpoint(tc.providerA, tc.serverA, tc.providerB, tc.serverB); got != tc.want {
+			t.Errorf("sameServerEndpoint(%q, %q, %q, %q) = %t, want %t", tc.providerA, tc.serverA, tc.providerB, tc.serverB, got, tc.want)
 		}
 	}
 }
