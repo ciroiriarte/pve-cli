@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -81,7 +82,7 @@ func TestResolveHeadersPrecedenceAndCanonicalization(t *testing.T) {
 	for name, want := range map[string]string{
 		"X-Shared": "from flag", "X-Env-Only": "env", "X-Profile-Only": "profile", "X-Flag-Only": "flag",
 	} {
-		if got := s.Headers.Get(name); got != want {
+		if got := s.Headers[name]; got != want {
 			t.Errorf("header %s = %q, want %q", name, got, want)
 		}
 	}
@@ -127,13 +128,101 @@ func TestResolveHeadersRejectReservedAndMalformedInput(t *testing.T) {
 	})
 	t.Run("invalid names and values", func(t *testing.T) {
 		t.Setenv("PVE_CLI_HEADERS", "")
-		for _, line := range []string{"Bad Name: value", "X-Test: a\r\nb", "X-Test: a\x00b"} {
+		for _, line := range []string{
+			"Bad Name: value", "X-Test: a\r\nb", "X-Test: a\x00b",
+			"X-Test: a\x01b", "X-Test: a\x7fb",
+		} {
 			_, err := Resolve(baseFile(), Overrides{Headers: []string{line}})
 			if err == nil || !strings.Contains(err.Error(), "--header flag") {
 				t.Errorf("Resolve(%q) error = %v, want source-named validation error", line, err)
 			}
 		}
+		for _, value := range []string{"a\tb", "a\x80b"} {
+			if _, _, err := ValidateHeader("X-Test", value, "test"); err != nil {
+				t.Errorf("ValidateHeader allowed value %q returned error: %v", value, err)
+			}
+		}
 	})
+	t.Run("websocket and replay headers reserved", func(t *testing.T) {
+		for _, name := range []string{
+			"Upgrade", "Sec-WebSocket-Key", "sec-websocket-version", "Sec-WebSocket-Protocol",
+			"Sec-WebSocket-Extensions", "sEc-WeBsOcKeT-Custom", "Idempotency-Key", "X-Idempotency-Key",
+		} {
+			if _, _, err := ValidateHeader(name, "value", "test"); err == nil {
+				t.Errorf("ValidateHeader(%q) succeeded; want reserved-header error", name)
+			}
+		}
+		if _, _, err := ValidateHeader("X-Proxy-Upgrade", "value", "test"); err != nil {
+			t.Errorf("ordinary proxy header rejected: %v", err)
+		}
+	})
+}
+
+func TestResolveSkipsProfileHeadersWhenServerOverrideDiffers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		server string
+		isEnv  bool
+	}{
+		{name: "flag --server", server: "https://other:8006"},
+		{name: "PVE_CLI_SERVER", server: "https://env-other:8006", isEnv: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PVE_CLI_HEADERS", "X-Env-Only: still-sent")
+			t.Setenv("PVE_CLI_SERVER", "")
+			f := baseFile()
+			p := f.Profiles["homelab"]
+			p.Headers = Headers{"X-Saved": "must-not-send"}
+			f.Profiles["homelab"] = p
+			var warning bytes.Buffer
+			ov := Overrides{Warn: &warning}
+			if tc.isEnv {
+				t.Setenv("PVE_CLI_SERVER", tc.server)
+			} else {
+				ov.Server = tc.server
+			}
+			s, err := Resolve(f, ov)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.Headers["X-Saved"]; ok {
+				t.Errorf("saved profile header was sent to a different server: %#v", s.Headers)
+			}
+			if got := s.Headers["X-Env-Only"]; got != "still-sent" {
+				t.Errorf("PVE_CLI_HEADERS value = %q, want still-sent", got)
+			}
+			for _, want := range []string{"saved headers", "were not sent", "--header/PVE_CLI_HEADERS", "pc config header set"} {
+				if !strings.Contains(warning.String(), want) {
+					t.Errorf("warning %q does not contain %q", warning.String(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestSameServerNormalizesDefaultPortAndTrailingSlash(t *testing.T) {
+	cases := []struct {
+		provider, a, b string
+	}{
+		{"pve", "https://pve.example", "https://PVE.example:8006/"},
+		{"pdm", "https://pdm.example:8006/", "https://pdm.example"},
+		{"pbs", "https://pbs.example", "https://pbs.example:8007///"},
+	}
+	for _, tc := range cases {
+		if !SameServer(tc.provider, tc.a, tc.b) {
+			t.Errorf("SameServer(%q, %q, %q) = false, want true", tc.provider, tc.a, tc.b)
+		}
+	}
+	if SameServer("pve", "https://pve.example:8006", "https://pve.example:9443") {
+		t.Error("SameServer considered different ports equal")
+	}
+}
+
+func TestHeaderFromMap(t *testing.T) {
+	got := HeaderFromMap(Headers{"X-Test": "value"})
+	if got.Get("X-Test") != "value" {
+		t.Errorf("HeaderFromMap value = %q", got.Get("X-Test"))
+	}
 }
 
 func TestUnknownProfileErrors(t *testing.T) {
