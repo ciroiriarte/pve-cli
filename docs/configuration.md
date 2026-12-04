@@ -88,22 +88,35 @@ PVE_CLI_HEADERS=$'X-Proxy-Project: operations\nX-Request-Source: pc' pc node lis
 
 Header precedence is profile `headers` < `PVE_CLI_HEADERS` < each `--header`
 flag. Names are case-insensitive; later sources replace earlier values for the
-same name. Names must use RFC 7230 field-name characters, and values cannot
-contain CR, LF, or NUL. The client reserves `Authorization`,
+same name. Names must use RFC 7230 field-name characters. Values cannot contain
+control bytes below `0x20` except HTAB (`0x09`), or DEL (`0x7f`); printable
+bytes and obs-text are allowed. The client reserves `Authorization`,
 `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `CSRFPreventionToken`,
-`Content-Length`, `Transfer-Encoding`, `Connection`, `Host`, and `Content-Type`.
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Host`, `Content-Type`,
+`Upgrade`, all `Sec-WebSocket-*` names, `Idempotency-Key`, and
+`X-Idempotency-Key`.
+
+Persisted profile headers are bound to that profile's server. If `--server` or
+`PVE_CLI_SERVER` selects a different server, profile headers are skipped and a
+warning is printed; `PVE_CLI_HEADERS` and `--header` still apply. To use saved
+headers on a new server, first update the profile's `server` (for example with
+`pc config set profiles.<name>.server <url>`), then re-run `pc config header set`
+for that profile.
 
 Manage the selected profile's persisted headers with:
 
 ```bash
-pc config header list
+pc config header list                 # names only; values are hidden by default
+pc config header list --show-values   # explicitly include persisted values
 pc config header set 'X-Proxy-Project: operations'
 pc --context corp config header remove X-Proxy-Project
 ```
 
 The commands honor `--profile`/`--context`, `PVE_CLI_PROFILE`/
 `PVE_CLI_CONTEXT`, and `current_context`. `remove` succeeds when the name is
-already absent. `list` prints canonicalized names in sorted order.
+already absent. `list` prints canonicalized names in sorted order without
+values, and tolerates malformed/reserved legacy names. Pass `--show-values` to
+explicitly print `Name: value` lines.
 
 > **Security:** values saved with `pc config header set` are stored in the
 > config file in plaintext. The app-managed config file is written with mode

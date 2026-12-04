@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -111,31 +110,48 @@ func sensitiveHeaderName(name string) bool {
 
 func newConfigHeaderCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "header", Short: "Manage custom HTTP headers on the selected profile"}
-	cmd.AddCommand(
-		&cobra.Command{
-			Use:   "list",
-			Short: "List headers on the selected profile",
-			Args:  cobra.NoArgs,
-			RunE: func(_ *cobra.Command, _ []string) error {
-				_, profileName, profile, err := selectedHeaderProfile(a)
-				if err != nil {
-					return err
+	var showValues bool
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List header names on the selected profile",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			_, _, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			type headerEntry struct {
+				name, raw, value string
+			}
+			entries := make([]headerEntry, 0, len(profile.Headers))
+			for raw, value := range profile.Headers {
+				name := raw
+				if canonical, err := config.CanonicalHeaderName(raw, ""); err == nil {
+					if _, _, err := config.ValidateHeader(raw, value, ""); err == nil {
+						name = canonical
+					}
 				}
-				headers, err := config.NormalizeHeaders(profile.Headers, fmt.Sprintf("profile %q headers", profileName))
-				if err != nil {
-					return err
+				entries = append(entries, headerEntry{name: name, raw: raw, value: value})
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				if entries[i].name == entries[j].name {
+					return entries[i].raw < entries[j].raw
 				}
-				names := make([]string, 0, len(headers))
-				for name := range headers {
-					names = append(names, name)
+				return entries[i].name < entries[j].name
+			})
+			for _, entry := range entries {
+				if showValues {
+					fmt.Fprintf(os.Stdout, "%s: %s\n", entry.name, entry.value)
+				} else {
+					fmt.Fprintln(os.Stdout, entry.name)
 				}
-				sort.Strings(names)
-				for _, name := range names {
-					fmt.Fprintf(os.Stdout, "%s: %s\n", name, headers[name])
-				}
-				return nil
-			},
+			}
+			return nil
 		},
+	}
+	listCmd.Flags().BoolVar(&showValues, "show-values", false, "include persisted header values in the output")
+	cmd.AddCommand(
+		listCmd,
 		&cobra.Command{
 			Use:   "set <Name: value>",
 			Short: "Set a custom header on the selected profile",
@@ -168,14 +184,18 @@ func newConfigHeaderCmd(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				name, err := config.CanonicalHeaderName(args[0], "pc config header remove")
-				if err != nil {
-					return err
-				}
+				removeName := args[0]
+				canonical, canonicalErr := config.CanonicalHeaderName(removeName, "pc config header remove")
 				for existing := range profile.Headers {
-					canonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
-					if err == nil && canonical == name {
+					if strings.EqualFold(existing, removeName) {
 						delete(profile.Headers, existing)
+						continue
+					}
+					if canonicalErr == nil {
+						existingCanonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
+						if err == nil && existingCanonical == canonical {
+							delete(profile.Headers, existing)
+						}
 					}
 				}
 				f.Profiles[profileName] = profile
@@ -482,12 +502,6 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if f.Profiles == nil {
-				f.Profiles = map[string]config.Profile{}
-			}
-			if f.Contexts == nil {
-				f.Contexts = map[string]config.Context{}
-			}
 
 			// Trust-on-first-use: when the user neither pinned a fingerprint nor
 			// opted out of verification, probe the server cert. Fresh Proxmox
@@ -515,9 +529,16 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				}
 			}
 
+			warnedHeadersMismatch := false
 			if auth.Type == "ticket" {
 				existing := f.Profiles[profile]
-				headers, err := config.ResolveHeaders(existing.Headers, profile, a.headers)
+				profileHeaders := existing.Headers
+				if len(profileHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
+					warnProfileHeadersSkipped(profile, existing.Server, server)
+					profileHeaders = nil
+					warnedHeadersMismatch = true
+				}
+				headers, err := config.ResolveHeaders(profileHeaders, profile, a.headers)
 				if err != nil {
 					return err
 				}
@@ -533,11 +554,33 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				auth.SecretRef = fmt.Sprintf("keyring://%s/%s", keyringService, profile)
 			}
 
+			// Login may spend time probing TLS or verifying a ticket. Re-read just
+			// before saving so concurrent header edits/removals are preserved rather
+			// than overwritten by the snapshot used for the verification request.
+			f, err = config.Load(path)
+			if err != nil {
+				return err
+			}
+			if f.Profiles == nil {
+				f.Profiles = map[string]config.Profile{}
+			}
+			if f.Contexts == nil {
+				f.Contexts = map[string]config.Context{}
+			}
+			existing := f.Profiles[profile]
+			preservedHeaders := existing.Headers
+			if len(preservedHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
+				preservedHeaders = nil
+				if auth.Type != "ticket" || !warnedHeadersMismatch {
+					warnProfileHeadersSkipped(profile, existing.Server, server)
+				}
+			}
+
 			prof := config.Profile{
 				Provider: orElse(provider, "pve"),
 				Server:   server,
 				Auth:     auth,
-				Headers:  f.Profiles[profile].Headers,
+				Headers:  preservedHeaders,
 			}
 			prof.TLS.Fingerprint = fingerprint
 			if insecure {
@@ -582,13 +625,17 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+func warnProfileHeadersSkipped(profile, profileServer, targetServer string) {
+	fmt.Fprintf(stderrWriter(), "[pc] warning: saved headers for profile %q were not sent because target server %q differs from profile server %q; use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, targetServer, profileServer)
+}
+
 // verifyTicketLogin performs a ticket login at `auth login` time when a
 // two-factor code was supplied (--otp, --otp-ref, PVE_CLI_OTP) or stdin is a
 // terminal, so bad credentials or a rejected code fail the login (nothing is
 // saved) and a two-factor ticket is cached for later commands. A server that
 // can't be reached only warns, like the certificate probe. Non-interactive
 // logins without a code stay offline, as before.
-func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool, headers http.Header) error {
+func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool, headers config.Headers) error {
 	// A TOTP code expires in seconds, so argv is acceptable for it; a typed
 	// response such as recovery:<key> stays valid until used, so warn (§7:
 	// security warnings go to stderr and are not TTY-gated).
@@ -612,7 +659,7 @@ func verifyTicketLogin(ctx context.Context, provider, server, user, password, ot
 	if otp == "" && prompt == nil {
 		return nil
 	}
-	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0, headers)
+	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0, config.HeaderFromMap(headers))
 	if err != nil {
 		return err
 	}

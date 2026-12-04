@@ -12,14 +12,29 @@ import (
 var reservedHeaders = map[string]struct{}{
 	"authorization": {}, "proxy-authorization": {}, "cookie": {}, "set-cookie": {},
 	"csrfpreventiontoken": {}, "content-length": {}, "transfer-encoding": {},
-	"connection": {}, "host": {}, "content-type": {},
+	"connection": {}, "host": {}, "content-type": {}, "upgrade": {},
+	"idempotency-key": {}, "x-idempotency-key": {},
+}
+
+// Headers is the transport-neutral representation of custom HTTP headers.
+type Headers map[string]string
+
+// HeaderFromMap converts transport-neutral headers to net/http's multi-value
+// representation. Header names should already have been validated and
+// canonicalized by ResolveHeaders or NormalizeHeaders.
+func HeaderFromMap(headers map[string]string) http.Header {
+	result := make(http.Header, len(headers))
+	for name, value := range headers {
+		result.Set(name, value)
+	}
+	return result
 }
 
 // ResolveHeaders merges profile, environment, then command-line headers. Names
 // are validated and canonicalized before merging, so overrides are
 // case-insensitive as required by HTTP.
-func ResolveHeaders(profile map[string]string, profileName string, flags []string) (http.Header, error) {
-	result := make(http.Header)
+func ResolveHeaders(profile Headers, profileName string, flags []string) (Headers, error) {
+	result := make(Headers)
 	source := "profile headers"
 	if profileName != "" {
 		source = fmt.Sprintf("profile %q headers", profileName)
@@ -29,7 +44,7 @@ func ResolveHeaders(profile map[string]string, profileName string, flags []strin
 		return nil, err
 	}
 	for name, value := range profileHeaders {
-		result.Set(name, value)
+		result[name] = value
 	}
 
 	if env := os.Getenv("PVE_CLI_HEADERS"); env != "" {
@@ -41,7 +56,7 @@ func ResolveHeaders(profile map[string]string, profileName string, flags []strin
 			if err != nil {
 				return nil, err
 			}
-			result.Set(name, value)
+			result[name] = value
 		}
 	}
 
@@ -50,7 +65,7 @@ func ResolveHeaders(profile map[string]string, profileName string, flags []strin
 		if err != nil {
 			return nil, err
 		}
-		result.Set(name, value)
+		result[name] = value
 	}
 	return result, nil
 }
@@ -58,8 +73,8 @@ func ResolveHeaders(profile map[string]string, profileName string, flags []strin
 // NormalizeHeaders validates and canonicalizes a persisted header map. It is
 // exported for the config editing commands so listing/saving use the same
 // validation rules as request-time resolution.
-func NormalizeHeaders(headers map[string]string, source string) (map[string]string, error) {
-	normalized := make(map[string]string, len(headers))
+func NormalizeHeaders(headers Headers, source string) (Headers, error) {
+	normalized := make(Headers, len(headers))
 	names := make([]string, 0, len(headers))
 	for name := range headers {
 		names = append(names, name)
@@ -110,8 +125,14 @@ func ValidateHeader(name, value, source string) (string, string, error) {
 	if _, reserved := reservedHeaders[strings.ToLower(name)]; reserved {
 		return "", "", fmt.Errorf("%s: header %q is reserved and controlled by the client", source, name)
 	}
-	if strings.ContainsAny(value, "\r\n\x00") {
-		return "", "", fmt.Errorf("%s: header %q value must not contain CR, LF, or NUL", source, name)
+	if strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+		return "", "", fmt.Errorf("%s: header %q is reserved and controlled by the client", source, name)
+	}
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return "", "", fmt.Errorf("%s: header %q value must not contain control bytes other than HTAB", source, name)
+		}
 	}
 	return canonical, value, nil
 }

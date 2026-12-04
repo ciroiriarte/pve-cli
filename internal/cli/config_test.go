@@ -130,8 +130,15 @@ func TestConfigHeaderCommandsPersistAndSelectProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list != "X-Alpha: a home\nX-Zebra: z\n" {
-		t.Errorf("current profile headers = %q, want canonical sorted headers", list)
+	if list != "X-Alpha\nX-Zebra\n" {
+		t.Errorf("current profile headers = %q, want canonical sorted names only", list)
+	}
+	withValues, err := runCLI(t, "config", "header", "list", "--show-values")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withValues != "X-Alpha: a home\nX-Zebra: z\n" {
+		t.Errorf("current profile headers with values = %q", withValues)
 	}
 
 	t.Setenv("PVE_CLI_PROFILE", "corp-profile")
@@ -139,7 +146,7 @@ func TestConfigHeaderCommandsPersistAndSelectProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list != "X-Alpha: a\n" {
+	if list != "X-Alpha\n" {
 		t.Errorf("env-selected profile headers = %q", list)
 	}
 	t.Setenv("PVE_CLI_PROFILE", "")
@@ -160,6 +167,62 @@ func TestConfigHeaderCommandsPersistAndSelectProfile(t *testing.T) {
 	}
 	if len(f.Profiles["corp-profile"].Headers) != 0 {
 		t.Errorf("corp header was not removed: %#v", f.Profiles["corp-profile"].Headers)
+	}
+}
+
+func TestConfigHeaderListToleratesMalformedAndReservedKeys(t *testing.T) {
+	path := withTempConfig(t)
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+		Profiles: map[string]config.Profile{
+			"home": {Provider: "pve", Server: "https://home:8006", Headers: config.Headers{
+				"Bad Name": "malformed-value", "authorization": "sensitive-value", "x-valid": "visible-value",
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := runCLI(t, "config", "header", "list")
+	if err != nil {
+		t.Fatalf("list malformed/reserved headers: %v", err)
+	}
+	if list != "Bad Name\nX-Valid\nauthorization\n" {
+		t.Errorf("header list = %q, want raw malformed/reserved names and canonical valid name", list)
+	}
+	if strings.Contains(list, "value") {
+		t.Errorf("default header list leaked values: %q", list)
+	}
+	withValues, err := runCLI(t, "config", "header", "list", "--show-values")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withValues, "Bad Name: malformed-value") || !strings.Contains(withValues, "authorization: sensitive-value") {
+		t.Errorf("--show-values output missing malformed/reserved entries: %q", withValues)
+	}
+}
+
+func TestConfigHeaderRemoveMalformedRawName(t *testing.T) {
+	path := withTempConfig(t)
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+		Profiles: map[string]config.Profile{
+			"home": {Provider: "pve", Server: "https://home:8006", Headers: config.Headers{"Bad Header": "legacy"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, "config", "header", "remove", "bad header"); err != nil {
+		t.Fatalf("remove malformed raw name: %v", err)
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Profiles["home"].Headers) != 0 {
+		t.Errorf("malformed header was not removed: %#v", f.Profiles["home"].Headers)
 	}
 }
 
