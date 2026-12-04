@@ -25,8 +25,9 @@ const (
 // accepts the full (TFA-confirmed) ticket.
 type totpServer struct {
 	*httptest.Server
-	mu     sync.Mutex
-	logins []string // "password" | "challenge" | "renew"
+	mu      sync.Mutex
+	logins  []string // "password" | "challenge" | "renew"
+	headers []string
 }
 
 func newTOTPServer(t *testing.T) *totpServer {
@@ -38,6 +39,7 @@ func newTOTPServer(t *testing.T) *totpServer {
 		f := r.PostForm
 		ts.mu.Lock()
 		defer ts.mu.Unlock()
+		ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
 		full := `{"data":{"username":"ops@pve","ticket":"` + totpTicket + `","CSRFPreventionToken":"c"}}`
 		switch {
 		case f.Get("username") != totpUser:
@@ -60,6 +62,9 @@ func newTOTPServer(t *testing.T) *totpServer {
 		}
 	})
 	mux.HandleFunc("/api2/json/version", func(w http.ResponseWriter, r *http.Request) {
+		ts.mu.Lock()
+		ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
+		ts.mu.Unlock()
 		if c, err := r.Cookie("PVEAuthCookie"); err != nil || c.Value != totpTicket {
 			http.Error(w, "authentication failure", http.StatusUnauthorized)
 			return
@@ -142,6 +147,30 @@ func TestAuthLoginOTPFlagCachesTicket(t *testing.T) {
 	}
 	if !strings.Contains(out, "tfa:        cached two-factor ticket") {
 		t.Errorf("test-auth should report the cached TFA ticket:\n%s", out)
+	}
+}
+
+func TestTicketLoginAndRuntimeCarryCustomHeaders(t *testing.T) {
+	totpEnv(t)
+	noTTY(t)
+	t.Setenv("PVE_CLI_HEADERS", "\nX-Login-Route: proxy-front\n")
+	ts := newTOTPServer(t)
+	if _, err := runCLI(t, totpLogin(ts, "--otp", totpCode)...); err != nil {
+		t.Fatalf("auth login: %v", err)
+	}
+	if _, err := runCLI(t, "config", "test-auth"); err != nil {
+		t.Fatalf("config test-auth: %v", err)
+	}
+
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if len(ts.headers) < 3 {
+		t.Fatalf("saw %d requests with custom header; want two ticket-login requests and a runtime API request: %v", len(ts.headers), ts.headers)
+	}
+	for i, got := range ts.headers {
+		if got != "proxy-front" {
+			t.Errorf("request %d custom header = %q, want proxy-front", i+1, got)
+		}
 	}
 }
 

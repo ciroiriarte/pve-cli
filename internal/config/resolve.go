@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -31,6 +32,7 @@ type Settings struct {
 	TLSInsecure  bool
 	RateQPS      float64
 	RateBurst    int
+	Headers      http.Header
 	ProfileName  string
 	ContextName  string
 	// OTP is a two-factor (TOTP) code for ticket auth, from PVE_CLI_OTP.
@@ -57,6 +59,7 @@ type Overrides struct {
 	Output      string
 	Insecure    *bool
 	Fingerprint string
+	Headers     []string
 	// Warn receives non-fatal warnings (e.g. a plaintext secret in config);
 	// nil means os.Stderr. Shell completion passes io.Discard.
 	Warn io.Writer
@@ -74,6 +77,16 @@ func ResolveProvider(f *File, ov Overrides) (string, error) {
 		return "", err
 	}
 	return effectiveProvider(sel, ov), nil
+}
+
+// SelectedProfileName returns the profile selected by the shared flag/env/
+// context precedence, without resolving credentials or other settings.
+func SelectedProfileName(f *File, ov Overrides) (string, error) {
+	sel, err := selectProfile(f, ov)
+	if err != nil {
+		return "", err
+	}
+	return sel.profName, nil
 }
 
 // selection is the context/profile chosen by the shared precedence rules.
@@ -142,6 +155,14 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 		}
 		s.RateQPS = prof.RateLimit.QPS
 		s.RateBurst = prof.RateLimit.Burst
+	}
+	profileHeaders := map[string]string(nil)
+	if profName != "" {
+		profileHeaders = sel.prof.Headers
+	}
+	s.Headers, err = ResolveHeaders(profileHeaders, profName, ov.Headers)
+	if err != nil {
+		return nil, err
 	}
 
 	// The secret is decided up front (flag > flag ref > env > profile) and the

@@ -115,6 +115,7 @@ type app struct {
 	tokenID     string
 	secret      string
 	secretRef   string
+	headers     []string
 	format      string
 	columns     []string
 	noHeaders   bool
@@ -172,6 +173,7 @@ func (a *app) overrides() config.Overrides {
 		TokenID:     a.tokenID,
 		Secret:      a.secret,
 		SecretRef:   a.secretRef,
+		Headers:     a.headers,
 		Output:      a.format,
 		Fingerprint: a.fingerprint,
 	}
@@ -340,6 +342,7 @@ func NewRootCmd() *cobra.Command {
 	pf.StringVar(&a.tokenID, "token-id", "", "API token id (user@realm!name)")
 	pf.StringVar(&a.secret, "token-secret", "", "API token secret (plaintext on argv — prefer --token-secret-ref or PVE_CLI_TOKEN_SECRET)")
 	pf.StringVar(&a.secretRef, "token-secret-ref", "", "resolve the API token secret from env:NAME or keyring://service/key")
+	pf.StringArrayVar(&a.headers, "header", nil, "add a custom HTTP header (repeatable; Name: value)")
 	root.MarkFlagsMutuallyExclusive("token-secret", "token-secret-ref")
 	pf.StringVarP(&a.format, "format", "o", "", "output format: table|json|yaml|csv|value")
 	pf.StringArrayVarP(&a.columns, "column", "c", nil, "select/order output columns (repeatable)")

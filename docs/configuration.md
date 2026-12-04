@@ -64,6 +64,51 @@ profiles:
 `pc config set` accepts dotted keys and coerces scalar types
 (`pc config set profiles.homelab.rate_limit.qps 10`).
 
+## Custom HTTP headers
+
+Custom headers are sent on API requests, ticket login, and console websocket
+upgrades. They can be configured per profile:
+
+```yaml
+profiles:
+  homelab:
+    headers:
+      X-Proxy-Project: operations
+      X-Request-Source: pc
+```
+
+For a one-off or scripted override, repeat `--header` or set
+`PVE_CLI_HEADERS` to newline-separated `Name: value` lines (blank lines are
+ignored):
+
+```bash
+pc --header 'X-Proxy-Project: operations' --header 'X-Request-Source: pc' node list
+PVE_CLI_HEADERS=$'X-Proxy-Project: operations\nX-Request-Source: pc' pc node list
+```
+
+Header precedence is profile `headers` < `PVE_CLI_HEADERS` < each `--header`
+flag. Names are case-insensitive; later sources replace earlier values for the
+same name. Names must use RFC 7230 field-name characters, and values cannot
+contain CR, LF, or NUL. The client reserves `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Set-Cookie`, `CSRFPreventionToken`,
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Host`, and `Content-Type`.
+
+Manage the selected profile's persisted headers with:
+
+```bash
+pc config header list
+pc config header set 'X-Proxy-Project: operations'
+pc --context corp config header remove X-Proxy-Project
+```
+
+The commands honor `--profile`/`--context`, `PVE_CLI_PROFILE`/
+`PVE_CLI_CONTEXT`, and `current_context`. `remove` succeeds when the name is
+already absent. `list` prints canonicalized names in sorted order.
+
+> **Security:** values saved with `pc config header set` are stored in the
+> config file in plaintext. The app-managed config file is written with mode
+> `0600`; prefer `PVE_CLI_HEADERS` for secret header values.
+
 ## Authentication
 
 ### API token (recommended)
@@ -177,6 +222,7 @@ token/fingerprint.
 | `PVE_CLI_OTP` | two-factor (TOTP) code for ticket auth, used when the server asks for one |
 | `PVE_CLI_TLS_FINGERPRINT` | pinned SHA-256 fingerprint |
 | `PVE_CLI_INSECURE` | disable TLS verification (`true`/`false`) |
+| `PVE_CLI_HEADERS` | newline-separated custom HTTP `Name: value` headers |
 | `PVE_CLI_OUTPUT` | default output format |
 | `PVE_CLI_PROFILE` / `PVE_CLI_CONTEXT` | select profile/context |
 | `PVE_CLI_CONFIG` | config file path |

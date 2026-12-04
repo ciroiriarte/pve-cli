@@ -23,7 +23,7 @@ import (
 // NewHTTPClient builds a stdlib *http.Client with the given TLS policy and
 // timeout. Exported so other layers (e.g. ticket-auth login) can issue requests
 // with the same TLS handling without depending on the request pipeline.
-func NewHTTPClient(tlsConf TLSConfig, timeout time.Duration) (*http.Client, error) {
+func NewHTTPClient(tlsConf TLSConfig, timeout time.Duration, headers ...http.Header) (*http.Client, error) {
 	cfg, err := tlsConf.build()
 	if err != nil {
 		return nil, err
@@ -31,11 +31,39 @@ func NewHTTPClient(tlsConf TLSConfig, timeout time.Duration) (*http.Client, erro
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
+	var rt http.RoundTripper = &http.Transport{TLSClientConfig: cfg}
+	if len(headers) > 0 && len(headers[0]) > 0 {
+		rt = headerRoundTripper{base: rt, headers: cloneHeader(headers[0])}
+	}
 	return &http.Client{
 		Timeout:       timeout,
-		Transport:     &http.Transport{TLSClientConfig: cfg},
+		Transport:     rt,
 		CheckRedirect: refuseRedirect,
 	}, nil
+}
+
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers http.Header
+}
+
+func (t headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header = req.Header.Clone()
+	for name, values := range t.headers {
+		if len(values) == 0 {
+			continue
+		}
+		clone.Header.Del(name)
+		for i, value := range values {
+			if i == 0 {
+				clone.Header.Set(name, value)
+			} else {
+				clone.Header.Add(name, value)
+			}
+		}
+	}
+	return t.base.RoundTrip(clone)
 }
 
 // refuseRedirect is the CheckRedirect policy for every credentialed client.
