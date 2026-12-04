@@ -78,6 +78,14 @@ Requires Go ≥ 1.26.
 make build      # produces ./pc   (or: go build -o pc ./cmd/pc)
 ```
 
+### Nix (flake)
+
+```bash
+nix run github:ciroiriarte/pve-cli -- --help
+nix profile install github:ciroiriarte/pve-cli
+nix develop
+```
+
 ## Quickstart — 5 minutes to your first call
 
 Create an API token in the Proxmox UI (**Datacenter → Permissions → API
