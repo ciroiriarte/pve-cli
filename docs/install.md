@@ -230,6 +230,19 @@ sudo cp -r dist/man/man1/*.1 /usr/local/share/man/man1/
 `go install github.com/ciroiriarte/pve-cli/cmd/pc@latest` also works (installs
 `pc` into `$GOBIN`).
 
+## Nix (flake)
+
+The flake packages the `pc` command and provides a Go development shell. It
+tracks `nixpkgs-unstable`; building from source requires Go ≥ 1.26. Supported
+systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`;
+`nixos-unstable` no longer supports Intel macOS.
+
+```bash
+nix run github:ciroiriarte/pve-cli -- --help
+nix profile install github:ciroiriarte/pve-cli
+nix develop
+```
+
 ## Shell completion
 
 Distribution packages install bash/zsh/fish completions automatically. For a
