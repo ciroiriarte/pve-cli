@@ -23,16 +23,20 @@ func (c *Client) DialWebsocket(ctx context.Context, path string, query url.Value
 	u.Path = "/api2/json" + path
 	u.RawQuery = query.Encode()
 
-	hdr := http.Header{}
+	hdr := cloneHeader(c.headers)
+	if hdr == nil {
+		hdr = make(http.Header)
+	}
 	if c.auth != nil {
 		// Capture auth on a throwaway request, then fold it into the upgrade
 		// headers (Authorization for tokens; Cookie for tickets).
 		r, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.base.String(), nil)
+		r.Header = hdr.Clone()
 		if err := c.auth.Apply(r, false); err != nil {
 			return nil, err
 		}
 		for k, v := range r.Header {
-			hdr[k] = v
+			hdr[k] = append([]string(nil), v...)
 		}
 		if cs := r.Cookies(); len(cs) > 0 {
 			parts := make([]string, 0, len(cs))

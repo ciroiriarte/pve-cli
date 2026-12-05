@@ -31,6 +31,7 @@ type Settings struct {
 	TLSInsecure  bool
 	RateQPS      float64
 	RateBurst    int
+	Headers      Headers
 	ProfileName  string
 	ContextName  string
 	// OTP is a two-factor (TOTP) code for ticket auth, from PVE_CLI_OTP.
@@ -57,6 +58,7 @@ type Overrides struct {
 	Output      string
 	Insecure    *bool
 	Fingerprint string
+	Headers     []string
 	// Warn receives non-fatal warnings (e.g. a plaintext secret in config);
 	// nil means os.Stderr. Shell completion passes io.Discard.
 	Warn io.Writer
@@ -74,6 +76,16 @@ func ResolveProvider(f *File, ov Overrides) (string, error) {
 		return "", err
 	}
 	return effectiveProvider(sel, ov), nil
+}
+
+// SelectedProfileName returns the profile selected by the shared flag/env/
+// context precedence, without resolving credentials or other settings.
+func SelectedProfileName(f *File, ov Overrides) (string, error) {
+	sel, err := selectProfile(f, ov)
+	if err != nil {
+		return "", err
+	}
+	return sel.profName, nil
 }
 
 // selection is the context/profile chosen by the shared precedence rules.
@@ -143,7 +155,6 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 		s.RateQPS = prof.RateLimit.QPS
 		s.RateBurst = prof.RateLimit.Burst
 	}
-
 	// The secret is decided up front (flag > flag ref > env > profile) and the
 	// profile's reference is dereferenced only when nothing higher is set, so a
 	// locked/unavailable keyring can't block a valid env/flag override.
@@ -206,11 +217,91 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 		s.AuthType = "token"
 	}
 	s.Server = WithDefaultPort(s.Provider, s.Server)
+	var profileHeaders Headers
+	if profName != "" && len(sel.prof.Headers) > 0 {
+		if SameServer(s.Provider, sel.prof.Server, s.Server) {
+			profileHeaders = sel.prof.Headers
+		} else {
+			warnProfileHeadersSkipped(ov.Warn, profName, sel.prof.Server, s.Server)
+		}
+	}
+	s.Headers, err = ResolveHeaders(profileHeaders, profName, ov.Headers)
+	if err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
 // PBSDefaultPort is the port Proxmox Backup Server's API listens on.
 const PBSDefaultPort = "8007"
+
+// SameServer reports whether two server URLs identify the same API endpoint.
+// It follows the endpoint implied by the URL as dialed: omitted HTTPS/HTTP
+// ports resolve to 443/80 for PVE/PDM, while PBS uses its configured API port,
+// 8007, regardless of scheme. Trailing slashes are ignored.
+func SameServer(provider, a, b string) bool {
+	return sameServerEndpoint(provider, a, provider, b)
+}
+
+func sameServerEndpoint(providerA, a, providerB, b string) bool {
+	na, oka := normalizeServer(providerA, a)
+	nb, okb := normalizeServer(providerB, b)
+	return oka && okb && na == nb
+}
+
+// normalizeServer canonicalizes the URL endpoint that the request transport
+// will dial. PVE/PDM use the scheme's implicit HTTP(S) port; PBS URLs instead
+// receive an explicit 8007 default before dialing, regardless of scheme.
+func normalizeServer(provider, server string) (string, bool) {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return "", false
+	}
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", false
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		provider = "pve"
+	}
+	if port == "" {
+		switch provider {
+		case "pve", "pdm":
+			switch u.Scheme {
+			case "https":
+				port = "443"
+			case "http":
+				port = "80"
+			}
+		case "pbs":
+			port = PBSDefaultPort
+		}
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err == nil {
+			port = strconv.Itoa(n)
+		}
+		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return u.String(), true
+}
+
+func warnProfileHeadersSkipped(w io.Writer, profile, profileServer, effectiveServer string) {
+	if w == nil {
+		w = os.Stderr
+	}
+	fmt.Fprintf(w, "[pc] warning: saved headers for profile %q were not sent because the effective server %q differs from the profile server %q; use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, effectiveServer, profileServer)
+}
 
 // WithDefaultPort fills in PBS's API port (8007) when a pbs server URL names no
 // port, so `https://backup.example` reaches the API rather than :443. PVE and

@@ -64,6 +64,65 @@ profiles:
 `pc config set` accepts dotted keys and coerces scalar types
 (`pc config set profiles.homelab.rate_limit.qps 10`).
 
+## Custom HTTP headers
+
+Custom headers are sent on API requests, ticket login, and console websocket
+upgrades. They can be configured per profile:
+
+```yaml
+profiles:
+  homelab:
+    headers:
+      X-Proxy-Project: operations
+      X-Request-Source: pc
+```
+
+For a one-off or scripted override, repeat `--header` or set
+`PVE_CLI_HEADERS` to newline-separated `Name: value` lines (blank lines are
+ignored):
+
+```bash
+pc --header 'X-Proxy-Project: operations' --header 'X-Request-Source: pc' node list
+PVE_CLI_HEADERS=$'X-Proxy-Project: operations\nX-Request-Source: pc' pc node list
+```
+
+Header precedence is profile `headers` < `PVE_CLI_HEADERS` < each `--header`
+flag. Names are case-insensitive; later sources replace earlier values for the
+same name. Names must use RFC 7230 field-name characters. Values cannot contain
+control bytes below `0x20` except HTAB (`0x09`), or DEL (`0x7f`); printable
+bytes and obs-text are allowed. The client reserves `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Set-Cookie`, `CSRFPreventionToken`,
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Host`, `Content-Type`,
+`Upgrade`, all `Sec-WebSocket-*` names, `Idempotency-Key`, and
+`X-Idempotency-Key`.
+
+Persisted profile headers are bound to that profile's effective endpoint.
+Endpoint comparison follows the URL actually dialed: omitted HTTP/HTTPS ports
+mean 80/443 for PVE/PDM, and PBS uses 8007. If `--server` or `PVE_CLI_SERVER`
+selects a different server, profile headers are skipped and a warning is printed;
+`PVE_CLI_HEADERS` and `--header` still apply. Changing a profile's server or
+provider clears saved headers when the effective endpoint changes. Re-run
+`pc config header set` afterwards to bind headers to the new endpoint.
+
+Manage the selected profile's persisted headers with:
+
+```bash
+pc config header list                 # names only; values are hidden by default
+pc config header list --show-values   # explicitly include persisted values
+pc config header set 'X-Proxy-Project: operations'
+pc --context corp config header remove X-Proxy-Project
+```
+
+The commands honor `--profile`/`--context`, `PVE_CLI_PROFILE`/
+`PVE_CLI_CONTEXT`, and `current_context`. `remove` succeeds when the name is
+already absent. `list` prints canonicalized names in sorted order without
+values, and tolerates malformed/reserved legacy names. Pass `--show-values` to
+explicitly print `Name: value` lines.
+
+> **Security:** values saved with `pc config header set` are stored in the
+> config file in plaintext. The app-managed config file is written with mode
+> `0600`; prefer `PVE_CLI_HEADERS` for secret header values.
+
 ## Authentication
 
 ### API token (recommended)
@@ -177,6 +236,7 @@ token/fingerprint.
 | `PVE_CLI_OTP` | two-factor (TOTP) code for ticket auth, used when the server asks for one |
 | `PVE_CLI_TLS_FINGERPRINT` | pinned SHA-256 fingerprint |
 | `PVE_CLI_INSECURE` | disable TLS verification (`true`/`false`) |
+| `PVE_CLI_HEADERS` | newline-separated custom HTTP `Name: value` headers |
 | `PVE_CLI_OUTPUT` | default output format |
 | `PVE_CLI_PROFILE` / `PVE_CLI_CONTEXT` | select profile/context |
 | `PVE_CLI_CONFIG` | config file path |

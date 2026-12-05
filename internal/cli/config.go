@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ func newConfigCmd(a *app) *cobra.Command {
 		newConfigPathCmd(),
 		newConfigGetCmd(),
 		newConfigSetCmd(),
+		newConfigHeaderCmd(a),
 		newConfigInitCmd(),
 		newConfigTestAuthCmd(a),
 	)
@@ -79,6 +81,12 @@ func newConfigViewCmd() *cobra.Command {
 					p.Auth.Secret = "***redacted***"
 					f.Profiles[name] = p
 				}
+				for headerName := range p.Headers {
+					if config.SensitiveHeaderName(headerName) {
+						p.Headers[headerName] = "***redacted***"
+						f.Profiles[name] = p
+					}
+				}
 			}
 			b, err := yaml.Marshal(f)
 			if err != nil {
@@ -88,6 +96,124 @@ func newConfigViewCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newConfigHeaderCmd(a *app) *cobra.Command {
+	cmd := &cobra.Command{Use: "header", Short: "Manage custom HTTP headers on the selected profile"}
+	var showValues bool
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List header names on the selected profile",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			_, _, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			type headerEntry struct {
+				name, raw, value string
+			}
+			entries := make([]headerEntry, 0, len(profile.Headers))
+			for raw, value := range profile.Headers {
+				name := raw
+				if canonical, err := config.CanonicalHeaderName(raw, ""); err == nil {
+					if _, _, err := config.ValidateHeader(raw, value, ""); err == nil {
+						name = canonical
+					}
+				}
+				entries = append(entries, headerEntry{name: name, raw: raw, value: value})
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				if entries[i].name == entries[j].name {
+					return entries[i].raw < entries[j].raw
+				}
+				return entries[i].name < entries[j].name
+			})
+			for _, entry := range entries {
+				if showValues {
+					fmt.Fprintf(os.Stdout, "%s: %s\n", entry.name, entry.value)
+				} else {
+					fmt.Fprintln(os.Stdout, entry.name)
+				}
+			}
+			return nil
+		},
+	}
+	listCmd.Flags().BoolVar(&showValues, "show-values", false, "include persisted header values in the output")
+	cmd.AddCommand(
+		listCmd,
+		&cobra.Command{
+			Use:   "set <Name: value>",
+			Short: "Set a custom header on the selected profile",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				f, profileName, profile, err := selectedHeaderProfile(a)
+				if err != nil {
+					return err
+				}
+				name, value, err := config.ParseHeaderLine(args[0], "pc config header set")
+				if err != nil {
+					return err
+				}
+				headers, err := config.NormalizeHeaders(profile.Headers, fmt.Sprintf("profile %q headers", profileName))
+				if err != nil {
+					return err
+				}
+				headers[name] = value
+				profile.Headers = headers
+				f.Profiles[profileName] = profile
+				return config.Save(config.DefaultPath(), f)
+			},
+		},
+		&cobra.Command{
+			Use:   "remove <name>",
+			Short: "Remove a custom header (idempotent if absent)",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				f, profileName, profile, err := selectedHeaderProfile(a)
+				if err != nil {
+					return err
+				}
+				removeName := args[0]
+				canonical, canonicalErr := config.CanonicalHeaderName(removeName, "pc config header remove")
+				for existing := range profile.Headers {
+					if strings.EqualFold(existing, removeName) {
+						delete(profile.Headers, existing)
+						continue
+					}
+					if canonicalErr == nil {
+						existingCanonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
+						if err == nil && existingCanonical == canonical {
+							delete(profile.Headers, existing)
+						}
+					}
+				}
+				f.Profiles[profileName] = profile
+				return config.Save(config.DefaultPath(), f)
+			},
+		},
+	)
+	return cmd
+}
+
+func selectedHeaderProfile(a *app) (*config.File, string, config.Profile, error) {
+	path := config.DefaultPath()
+	f, err := config.Load(path)
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	name, err := config.SelectedProfileName(f, a.overrides())
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	if name == "" {
+		return nil, "", config.Profile{}, fmt.Errorf("no profile selected; use --profile/--context or set PVE_CLI_PROFILE/PVE_CLI_CONTEXT/current_context")
+	}
+	profile, ok := f.Profiles[name]
+	if !ok {
+		return nil, "", config.Profile{}, fmt.Errorf("profile %q not found in config", name)
+	}
+	return f, name, profile, nil
 }
 
 func newConfigGetCmd() *cobra.Command {
@@ -114,7 +240,15 @@ func newConfigSetCmd() *cobra.Command {
 		Example: "  pc config set current_context home\n  pc config set profiles.home.server https://pve1:8006",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return config.SetValue(config.DefaultPath(), args[0], args[1])
+			clearedHeaders, err := config.SetValue(config.DefaultPath(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if clearedHeaders {
+				profileName := strings.Split(args[0], ".")[1]
+				fmt.Fprintf(stderrWriter(), "[pc] warning: profile %q endpoint changed (server or provider); saved custom headers were cleared because they were bound to the previous endpoint; re-run pc config header set to bind headers to the new endpoint\n", profileName)
+			}
+			return nil
 		},
 	}
 }
@@ -191,7 +325,8 @@ func newContextCmd(a *app) *cobra.Command {
 				if _, ok := f.Contexts[args[0]]; !ok {
 					return fmt.Errorf("context %q not found", args[0])
 				}
-				return config.SetValue(config.DefaultPath(), "current_context", args[0])
+				_, err = config.SetValue(config.DefaultPath(), "current_context", args[0])
+				return err
 			},
 		},
 	)
@@ -366,12 +501,6 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if f.Profiles == nil {
-				f.Profiles = map[string]config.Profile{}
-			}
-			if f.Contexts == nil {
-				f.Contexts = map[string]config.Context{}
-			}
 
 			// Trust-on-first-use: when the user neither pinned a fingerprint nor
 			// opted out of verification, probe the server cert. Fresh Proxmox
@@ -399,8 +528,20 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				}
 			}
 
+			warnedHeadersMismatch := false
 			if auth.Type == "ticket" {
-				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure); err != nil {
+				existing := f.Profiles[profile]
+				profileHeaders := existing.Headers
+				if len(profileHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
+					warnProfileHeadersSkipped(profile, existing.Server, server)
+					profileHeaders = nil
+					warnedHeadersMismatch = true
+				}
+				headers, err := config.ResolveHeaders(profileHeaders, profile, a.headers)
+				if err != nil {
+					return err
+				}
+				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure, headers); err != nil {
 					return err
 				}
 			}
@@ -412,7 +553,34 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				auth.SecretRef = fmt.Sprintf("keyring://%s/%s", keyringService, profile)
 			}
 
-			prof := config.Profile{Provider: orElse(provider, "pve"), Server: server, Auth: auth}
+			// Login may spend time probing TLS or verifying a ticket. Re-read just
+			// before saving so concurrent header edits/removals are preserved rather
+			// than overwritten by the snapshot used for the verification request.
+			f, err = config.Load(path)
+			if err != nil {
+				return err
+			}
+			if f.Profiles == nil {
+				f.Profiles = map[string]config.Profile{}
+			}
+			if f.Contexts == nil {
+				f.Contexts = map[string]config.Context{}
+			}
+			existing := f.Profiles[profile]
+			preservedHeaders := existing.Headers
+			if len(preservedHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
+				preservedHeaders = nil
+				if auth.Type != "ticket" || !warnedHeadersMismatch {
+					warnProfileHeadersSkipped(profile, existing.Server, server)
+				}
+			}
+
+			prof := config.Profile{
+				Provider: orElse(provider, "pve"),
+				Server:   server,
+				Auth:     auth,
+				Headers:  preservedHeaders,
+			}
 			prof.TLS.Fingerprint = fingerprint
 			if insecure {
 				verify := false
@@ -456,13 +624,17 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+func warnProfileHeadersSkipped(profile, profileServer, targetServer string) {
+	fmt.Fprintf(stderrWriter(), "[pc] warning: saved headers for profile %q were not sent because target server %q differs from profile server %q; use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, targetServer, profileServer)
+}
+
 // verifyTicketLogin performs a ticket login at `auth login` time when a
 // two-factor code was supplied (--otp, --otp-ref, PVE_CLI_OTP) or stdin is a
 // terminal, so bad credentials or a rejected code fail the login (nothing is
 // saved) and a two-factor ticket is cached for later commands. A server that
 // can't be reached only warns, like the certificate probe. Non-interactive
 // logins without a code stay offline, as before.
-func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool) error {
+func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool, headers config.Headers) error {
 	// A TOTP code expires in seconds, so argv is acceptable for it; a typed
 	// response such as recovery:<key> stays valid until used, so warn (§7:
 	// security warnings go to stderr and are not TTY-gated).
@@ -486,7 +658,7 @@ func verifyTicketLogin(ctx context.Context, provider, server, user, password, ot
 	if otp == "" && prompt == nil {
 		return nil
 	}
-	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0)
+	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0, config.HeaderFromMap(headers))
 	if err != nil {
 		return err
 	}

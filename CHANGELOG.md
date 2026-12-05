@@ -6,6 +6,14 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Added**: custom HTTP headers for API requests, ticket login, and console
+  WebSocket upgrades. Configure them per profile (`profiles.<name>.headers`),
+  with repeatable `--header` flags, or via newline-separated
+  `PVE_CLI_HEADERS`. Persisted headers are bound to the profile endpoint and
+  skipped with a warning when `--server`/`PVE_CLI_SERVER` selects a different
+  endpoint. New `pc config header list|set|remove` commands manage saved
+  headers; values are hidden unless `--show-values` is passed.
+
 ## [0.16.1] - 2026-11-26 — node evacuate halt and capacity docs fixes
 
 - **Fixed**: `pc node evacuate` now stops starting migrations when a migrate
