@@ -86,6 +86,8 @@ nix profile install github:ciroiriarte/pve-cli
 nix develop
 ```
 
+Supported systems: x86_64/aarch64 Linux and Apple Silicon macOS.
+
 ## Quickstart — 5 minutes to your first call
 
 Create an API token in the Proxmox UI (**Datacenter → Permissions → API
