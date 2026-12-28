@@ -6,6 +6,11 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Security**: build CI and release binaries with Go **1.26.12** (was 1.26.11)
+  and bump `golang.org/x/net` to v0.64.0 (was v0.63.0). This fixes advisories
+  GO-2026-7049, GO-2026-7051 and GO-2026-7052 (`net/http`), flagged by the
+  `govulncheck` CI gate.
+
 ## [0.16.1] - 2026-11-26 — node evacuate halt and capacity docs fixes
 
 - **Fixed**: `pc node evacuate` now stops starting migrations when a migrate
