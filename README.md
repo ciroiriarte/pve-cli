@@ -80,13 +80,17 @@ make build      # produces ./pc   (or: go build -o pc ./cmd/pc)
 
 ### Nix (flake)
 
+Nix support is best-effort; see [docs/install.md](docs/install.md#nix-flake) for
+details. Supported systems: x86_64/aarch64 Linux and Apple Silicon macOS.
+
 ```bash
 nix run github:ciroiriarte/pve-cli -- --help
 nix profile install github:ciroiriarte/pve-cli
-nix develop
 ```
 
-Supported systems: x86_64/aarch64 Linux and Apple Silicon macOS.
+From a checkout, `nix build .#default` builds the package and `nix develop`
+opens the Go development shell. Nix builds identify themselves as
+`unstable-<commit>` rather than by the release tag.
 
 ## Quickstart — 5 minutes to your first call
 
