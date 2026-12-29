@@ -44,6 +44,12 @@ answers (any HTTP response counts), or every check failed. A later connection
 failure errors the current and all remaining checks without further requests,
 so a hung API costs one read's retries, not one per check.
 
+PVE's API can intermittently still say "quorate" after quorum was lost, so the
+`quorum` check may show `warn` or `ok` instead of `crit`
+([Proxmox bug 8412](https://bugzilla.proxmox.com/show_bug.cgi?id=8412), reported
+for a two-node cluster with a QDevice on PVE 9.3.1). Confirm with `pvecm status`
+on a node.
+
 The task window is on end time, but PVE filters task lists by start time, so
 only tasks started within `--since` + 7 days are scanned. The token needs
 `Sys.Audit` and `Datastore.Audit` (e.g. PVEAuditor on `/`); without them PVE
@@ -57,6 +63,7 @@ The json schema is `{"status", "checks": [{"name", "status", "detail", "items": 
 pc vm list                            # VMs (node auto-resolved)
 pc vm list --status running           # filter
 pc guest list                         # VMs + containers, unified
+pc guest list -o json | jq '.[]|select(.lock)|{vmid,name,lock}'   # locked guests (PVE)
 pc vm list -c id -c name -c status -o value | sort -k3   # script-friendly columns
 pc vm show 100                        # full snapshot: config + live status
 pc vm show web-01                     # …or address a guest by name (any single-guest verb)

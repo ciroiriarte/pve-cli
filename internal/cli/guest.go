@@ -342,12 +342,15 @@ func nodeOrAuto(ctx context.Context, p provider.Provider, node string) (string, 
 }
 
 func guestsTable(guests []domain.Guest) output.Tabular {
-	// Include the remote column only when present (PDM) and the tags column only
-	// when some guest is tagged; keeps the common PVE output clean.
-	hasRemote, hasTags := false, false
+	// Include the remote column only when present (PDM), and the lock and tags
+	// columns only when some guest has one; keeps the common PVE output clean.
+	hasRemote, hasLock, hasTags := false, false, false
 	for _, g := range guests {
 		if g.Remote != "" {
 			hasRemote = true
+		}
+		if g.Lock != "" {
+			hasLock = true
 		}
 		if strings.TrimSpace(g.Tags) != "" {
 			hasTags = true
@@ -357,7 +360,11 @@ func guestsTable(guests []domain.Guest) output.Tabular {
 	if hasRemote {
 		cols = append(cols, "remote")
 	}
-	cols = append(cols, "node", "status", "maxmem", "uptime")
+	cols = append(cols, "node", "status")
+	if hasLock {
+		cols = append(cols, "lock")
+	}
+	cols = append(cols, "maxmem", "uptime")
 	if hasTags {
 		cols = append(cols, "tags")
 	}
@@ -367,7 +374,11 @@ func guestsTable(guests []domain.Guest) output.Tabular {
 		if hasRemote {
 			row = append(row, g.Remote)
 		}
-		row = append(row, g.Node, g.Status, humanBytes(g.MaxMem), humanUptime(g.Uptime))
+		row = append(row, g.Node, g.Status)
+		if hasLock {
+			row = append(row, g.Lock)
+		}
+		row = append(row, humanBytes(g.MaxMem), humanUptime(g.Uptime))
 		if hasTags {
 			row = append(row, joinTags(splitTags(g.Tags)))
 		}

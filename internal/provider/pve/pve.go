@@ -49,6 +49,7 @@ type clusterResource struct {
 	CPU    float64 `json:"cpu"`
 	Uptime int64   `json:"uptime"`
 	Tags   string  `json:"tags"`
+	Lock   string  `json:"lock"`
 }
 
 func (p *PVE) clusterResources(ctx context.Context, typ string) ([]clusterResource, error) {
@@ -117,6 +118,7 @@ func (p *PVE) ListGuests(ctx context.Context, f provider.GuestFilter) ([]domain.
 			MaxCPU: r.MaxCPU,
 			Uptime: r.Uptime,
 			Tags:   r.Tags,
+			Lock:   r.Lock,
 		})
 	}
 	return out, nil

@@ -92,7 +92,12 @@ func newClusterCheckCmd(a *app) *cobra.Command {
 		Use:   "check",
 		Short: "Run cluster health checks (quorum, storage, tasks, HA, Ceph, node pressure)",
 		Long: "Aggregate the cluster's health into one verdict. Checks:\n" +
-			"  quorum    cluster quorum and offline nodes (a standalone node is ok)\n" +
+			"  quorum    cluster quorum and offline nodes (a standalone node is ok).\n" +
+			"            PVE's API can intermittently still say \"quorate\" after quorum\n" +
+			"            was lost, so this may show warn or ok instead of crit (reported\n" +
+			"            for a two-node cluster with a QDevice on PVE 9.3.1,\n" +
+			"            https://bugzilla.proxmox.com/show_bug.cgi?id=8412); confirm with\n" +
+			"            `pvecm status` on a node\n" +
 			"  storage   storage usage vs --storage-warn/--storage-crit; unavailable\n" +
 			"            storages warn; disabled storages and offline nodes are ignored;\n" +
 			"            shared storage is counted once\n" +

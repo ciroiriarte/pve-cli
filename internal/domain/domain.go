@@ -22,6 +22,7 @@ type Guest struct {
 	MaxCPU float64   `json:"maxcpu,omitempty" yaml:"maxcpu,omitempty"`
 	Uptime int64     `json:"uptime,omitempty" yaml:"uptime,omitempty"` // seconds
 	Tags   string    `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Lock   string    `json:"lock,omitempty" yaml:"lock,omitempty"`     // config lock, e.g. "backup"; PDM does not report it
 	Remote string    `json:"remote,omitempty" yaml:"remote,omitempty"` // PDM only
 }
 
