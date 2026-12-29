@@ -1,3 +1,9 @@
+pve-cli (0.17.0-1) unstable; urgency=medium
+
+  * running tasks, guest locks and container console
+
+ -- Ciro Iriarte <ciro.iriarte+software@gmail.com>  Tue, 29 Dec 2026 00:00:00 +0000
+
 pve-cli (0.16.2-1) unstable; urgency=medium
 
   * Go 1.26.12 security update and Nix flake
