@@ -373,16 +373,24 @@ func (p *PDM) TaskLog(ctx context.Context, h protocol.TaskHandle, opts provider.
 }
 
 // ListTasks aggregates recent tasks across all remotes.
-func (p *PDM) ListTasks(ctx context.Context, _ string) ([]protocol.TaskStatus, error) {
+//
+// The per-remote endpoint has no source, running or guest filter, so those
+// filters are refused: a partial answer could pass for "nothing is running".
+func (p *PDM) ListTasks(ctx context.Context, f provider.TaskFilter) ([]protocol.TaskStatus, error) {
+	if f.Running || f.VMID > 0 {
+		return nil, fmt.Errorf("task list --running/--vmid is not available via PDM (current provider: pdm); connect to the cluster itself with provider: pve")
+	}
 	remotes, err := p.ListRemotes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var all []protocol.TaskStatus
 	for _, r := range remotes {
-		var ts []protocol.TaskStatus
-		if err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: "/pve/remotes/" + r.ID + "/tasks"}, &ts); err == nil {
-			all = append(all, ts...)
+		var rows []protocol.TaskListRow
+		if err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: "/pve/remotes/" + r.ID + "/tasks"}, &rows); err == nil {
+			for _, row := range rows {
+				all = append(all, row.Normalize())
+			}
 		}
 	}
 	return all, nil

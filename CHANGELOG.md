@@ -6,6 +6,19 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Fixed**: `pc task list` left out running tasks on PVE, so an empty list could
+  pass for "nothing is running". It now lists them, and adds `--running` and
+  `--vmid` (PVE; `--running` also on PBS). PDM can't filter for running tasks, so
+  both flags are refused there (#71).
+- **Changed (json/yaml)**: `pc task list` on PVE and PDM now reports `status` as
+  `running`/`stopped` with the result in `exitstatus`, as `pc task show` does.
+  Before, `status` held the result (`OK` or the error) and `exitstatus` was
+  empty. The table also has an `id` column with the guest id (#71).
+- **Fixed**: `pc ct console` sent a `serial` parameter that PVE's container
+  endpoint rejects. `--serial` is now refused for containers (#72).
+- **Fixed**: the error for a locked guest no longer claims that the task is
+  active; the lock may be left over from an earlier task (#73).
+
 ## [0.16.2] - 2026-12-28 — Go 1.26.12 security update and Nix flake
 
 - **Security**: build CI and release binaries with Go **1.26.12** (was 1.26.11)

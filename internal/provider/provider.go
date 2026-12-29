@@ -32,6 +32,13 @@ type GuestFilter struct {
 	Status string           // "" = any
 }
 
+// TaskFilter narrows ListTasks.
+type TaskFilter struct {
+	Node    string
+	Running bool // only tasks still running
+	VMID    int  // only tasks for this guest (0 = any)
+}
+
 // LogOptions controls task-log retrieval.
 type LogOptions struct {
 	Start int // first line to return (1-based); 0 = from the beginning
@@ -53,7 +60,10 @@ type Provider interface {
 	GuestConfig(ctx context.Context, g domain.Guest) (map[string]any, error)
 
 	TaskStatus(ctx context.Context, h protocol.TaskHandle) (protocol.TaskStatus, error)
-	ListTasks(ctx context.Context, node string) ([]protocol.TaskStatus, error)
+	// ListTasks lists recent tasks, running ones included where the backend
+	// can report them. It rejects Running and VMID when the backend can't
+	// honour them, so a filtered list is never silently incomplete.
+	ListTasks(ctx context.Context, f TaskFilter) ([]protocol.TaskStatus, error)
 	// TaskLog returns task log lines starting at line opts.Start (1-based).
 	TaskLog(ctx context.Context, h protocol.TaskHandle, opts LogOptions) ([]protocol.LogLine, error)
 

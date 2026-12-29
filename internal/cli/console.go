@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/ciroiriarte/pve-cli/internal/domain"
 	"github.com/ciroiriarte/pve-cli/internal/protocol"
 	"github.com/ciroiriarte/pve-cli/internal/provider"
 )
@@ -30,6 +31,15 @@ const consoleQuit = 0x1d
 // sent as "0:<bytelen>:<bytes>" (output from the server arrives raw).
 func frame(b []byte) []byte {
 	return []byte(fmt.Sprintf("0:%d:%s", len(b), b))
+}
+
+// termproxyParams builds the termproxy request. Only the VM endpoint takes
+// `serial`; the container one rejects any extra parameter.
+func termproxyParams(kind domain.GuestKind, serial int) url.Values {
+	if kind == domain.KindCT {
+		return nil
+	}
+	return url.Values{"serial": {fmt.Sprintf("serial%d", serial)}}
 }
 
 // runConsole performs the termproxy auth handshake then bridges in<->conn<->out
@@ -101,9 +111,9 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "console <vmid>",
 		Short: fmt.Sprintf("Attach to a %s serial console (Ctrl-] to quit)", spec.label),
-		Long: "Opens an interactive serial console over a websocket (termproxy). The guest\n" +
-			"must have a serial port configured (e.g. `--set serial0=socket`). PVE provider\n" +
-			"only, and requires ticket auth (user/password) — Proxmox does not accept API\n" +
+		Long: "Opens an interactive console over a websocket (termproxy). A VM must have a\n" +
+			"serial port configured (e.g. `--set serial0=socket`); a container needs no\n" +
+			"setup. PVE provider only, and requires ticket auth (user/password) — Proxmox does not accept API\n" +
 			"tokens on the console websocket. Ctrl-] detaches.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -128,8 +138,12 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 				return err
 			}
 
+			if g.Kind == domain.KindCT && cmd.Flags().Changed("serial") {
+				return fmt.Errorf("--serial applies to VMs only; %d is a container", g.VMID)
+			}
+
 			// 1. acquire a termproxy ticket
-			tp := url.Values{"serial": {fmt.Sprintf("serial%d", serial)}}
+			tp := termproxyParams(g.Kind, serial)
 			body, err := p.Raw(cmd.Context(), "POST",
 				fmt.Sprintf("/nodes/%s/%s/%d/termproxy", g.Node, kindEndpoint(g.Kind), g.VMID), tp)
 			if err != nil {
@@ -173,6 +187,6 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&node, "node", "", "node hosting the guest")
-	cmd.Flags().IntVar(&serial, "serial", 0, "serial port index (serialN)")
+	cmd.Flags().IntVar(&serial, "serial", 0, "serial port index (serialN, VMs only)")
 	return cmd
 }

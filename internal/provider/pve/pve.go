@@ -188,16 +188,20 @@ func (p *PVE) TaskStatus(ctx context.Context, h protocol.TaskHandle) (protocol.T
 	return st, err
 }
 
-// ListTasks lists recent tasks, optionally scoped to a node.
-func (p *PVE) ListTasks(ctx context.Context, node string) ([]protocol.TaskStatus, error) {
-	if node == "" {
+// activeTaskLimit is far above what PVE keeps in its active list: every running
+// task first, then finished ones up to 25 entries.
+const activeTaskLimit = 10000
+
+// ListTasks lists recent and running tasks, optionally scoped to a node.
+func (p *PVE) ListTasks(ctx context.Context, f provider.TaskFilter) ([]protocol.TaskStatus, error) {
+	if f.Node == "" {
 		nodes, err := p.ListNodes(ctx)
 		if err != nil {
 			return nil, err
 		}
 		var all []protocol.TaskStatus
 		for _, n := range nodes {
-			ts, err := p.nodeTasks(ctx, n.Name)
+			ts, err := p.nodeTasks(ctx, n.Name, f)
 			if err != nil {
 				return nil, err
 			}
@@ -205,16 +209,35 @@ func (p *PVE) ListTasks(ctx context.Context, node string) ([]protocol.TaskStatus
 		}
 		return all, nil
 	}
-	return p.nodeTasks(ctx, node)
+	return p.nodeTasks(ctx, f.Node, f)
 }
 
-func (p *PVE) nodeTasks(ctx context.Context, node string) ([]protocol.TaskStatus, error) {
-	var ts []protocol.TaskStatus
-	err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: fmt.Sprintf("/nodes/%s/tasks", node)}, &ts)
-	for i := range ts {
-		ts[i].Node = node
+func (p *PVE) nodeTasks(ctx context.Context, node string, f provider.TaskFilter) ([]protocol.TaskStatus, error) {
+	// PVE's default source is "archive": finished tasks only.
+	q := url.Values{"source": {"all"}}
+	if f.Running {
+		q.Set("source", "active")
+		// The default limit (50) would cut the list on a very busy node.
+		q.Set("limit", strconv.Itoa(activeTaskLimit))
 	}
-	return ts, err
+	if f.VMID > 0 {
+		q.Set("vmid", strconv.Itoa(f.VMID))
+	}
+	var rows []protocol.TaskListRow
+	if err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: fmt.Sprintf("/nodes/%s/tasks", node), Query: q}, &rows); err != nil {
+		return nil, err
+	}
+	ts := make([]protocol.TaskStatus, 0, len(rows))
+	for _, r := range rows {
+		st := r.Normalize()
+		// "active" can include tasks that just finished but aren't archived yet.
+		if f.Running && st.Done() {
+			continue
+		}
+		st.Node = node
+		ts = append(ts, st)
+	}
+	return ts, nil
 }
 
 // TaskLog returns task log lines via /nodes/{node}/tasks/{upid}/log.

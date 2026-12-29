@@ -83,6 +83,12 @@ pc vm clone 100 200 --name web-02 --full --storage local-zfs --wait
 pc vm delete 200 --yes --purge --wait
 ```
 
+Is anything still working on a guest, e.g. before `qm unlock` on its node?
+
+```bash
+pc task list --running --vmid 100     # PVE; other users' tasks need Sys.Audit
+```
+
 ## Disks, cloud-init, console
 
 ```bash

@@ -26,18 +26,25 @@ func newTaskCmd(a *app) *cobra.Command {
 }
 
 func newTaskListCmd(a *app) *cobra.Command {
-	var node string
+	var f provider.TaskFilter
 	cmd := &cobra.Command{
-		Use:     "list",
-		Short:   "List recent tasks",
-		Example: "  pc task list\n  pc task list --node pve-01",
+		Use:   "list",
+		Short: "List running and recent tasks",
+		Long: "List running and recent tasks, newest first. PVE and PBS show other users' tasks\n" +
+			"only with Sys.Audit, so an empty list doesn't prove that nothing is running.\n\n" +
+			"With provider pdm, running tasks may be missing: --running and --vmid are\n" +
+			"refused there. --vmid is PVE only.",
+		Example: "  pc task list\n  pc task list --node pve-01\n  pc task list --running --vmid 100",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("vmid") && f.VMID <= 0 {
+				return fmt.Errorf("--vmid must be a positive guest id")
+			}
 			p, err := a.Provider()
 			if err != nil {
 				return err
 			}
-			tasks, err := p.ListTasks(cmd.Context(), node)
+			tasks, err := p.ListTasks(cmd.Context(), f)
 			if err != nil {
 				return err
 			}
@@ -45,7 +52,9 @@ func newTaskListCmd(a *app) *cobra.Command {
 			return a.render(tasksTable(tasks))
 		},
 	}
-	cmd.Flags().StringVar(&node, "node", "", "limit to a node")
+	cmd.Flags().StringVar(&f.Node, "node", "", "limit to a node")
+	cmd.Flags().BoolVar(&f.Running, "running", false, "only tasks that are still running")
+	cmd.Flags().IntVar(&f.VMID, "vmid", 0, "only tasks for this guest")
 	return cmd
 }
 
@@ -220,7 +229,7 @@ func taskStatusTable(st protocol.TaskStatus) output.Tabular {
 
 func tasksTable(tasks []protocol.TaskStatus) output.Tabular {
 	t := output.Tabular{
-		Columns: []string{"upid", "node", "type", "status", "exitstatus"},
+		Columns: []string{"upid", "node", "type", "id", "status", "exitstatus"},
 		Raw:     tasks,
 	}
 	for _, st := range tasks {
@@ -228,7 +237,7 @@ func tasksTable(tasks []protocol.TaskStatus) output.Tabular {
 		if exit == "" && st.Status == "running" {
 			exit = "-"
 		}
-		t.Rows = append(t.Rows, []string{shorten(st.UPID, 48), st.Node, st.Type, st.Status, exit})
+		t.Rows = append(t.Rows, []string{shorten(st.UPID, 48), st.Node, st.Type, st.ID, st.Status, exit})
 	}
 	return t
 }

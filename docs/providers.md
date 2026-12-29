@@ -37,7 +37,7 @@ the current provider, before any request is sent, rather than guessing.
 | `pool`, `ha`, `node service/apt/network/subscription`, `storage status/content delete/prune-backups`, `backup job` | ✅ | ➖ | PVE daily-driver breadth (Tier 1); some `/access`, `/pools` paths also resolve on PDM |
 | `access` (user/group/token/role/acl/realm) | ✅ | ✅ | provider-agnostic — `/access/*` exists on both |
 | `storage`, `backup` | ✅ | ➖ | PVE-scoped today |
-| `task list/show/wait/log` | ✅ | ✅ | PDM task ids are `pve:<remote>!UPID:…`; the task commands accept them |
+| `task list/show/wait/log` | ✅ | ✅ | PDM task ids are `pve:<remote>!UPID:…`; the task commands accept them. `task list --running`/`--vmid` are refused on PDM, which can't filter for them |
 | `remote …` (list/show/add/update/delete, cluster status, node status·network·storage, updates, per-remote reads) | ❌ | ✅ | PDM-only; refused on PVE |
 | `sdn` (zones/vnets/subnets/controllers/ipams/dns/apply) | ✅ | ✅ | provider-aware: PVE `/cluster/sdn`, PDM `/sdn` (smaller set) |
 | `firewall` (cluster/node/guest via `--node`/`--vmid`) | ✅ | ➖ | rules/aliases/ipset/options/groups/macros |
@@ -78,7 +78,7 @@ logs in at `/access/ticket` and sends the `PBSAuthCookie` cookie (plus the
 | `datastore prune <store>` | `…/prune-datastore`, `…/prune` (with `--group`) | `--keep-*` required; confirm-gated; `--dry-run` previews without a prompt |
 | `datastore verify start <store>` | `…/verify` | `--ns`, `--group`, `--backup-time`, `--ignore-verified`, `--outdated-after`; confirm-gated |
 | `datastore job list` | `/admin/{prune,verify,sync}` | `--type prune,verify,sync`, `--store`; each object gains `job-type`; sync asks for `sync-direction=all` (push + pull) and falls back to pull-only on PBS < 3.3 |
-| `task list/show/wait/log` | `/nodes/localhost/tasks/…` | accepts PBS UPIDs (which carry an extra task-id field) |
+| `task list/show/wait/log` | `/nodes/localhost/tasks/…` | accepts PBS UPIDs (which carry an extra task-id field); `task list --running` works, `--vmid` doesn't apply |
 
 ```bash
 pc datastore status                                   # usage of every datastore

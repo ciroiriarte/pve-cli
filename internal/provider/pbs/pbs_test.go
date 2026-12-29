@@ -41,7 +41,7 @@ func TestListTasksMapsPBSRows(t *testing.T) {
 			`{"upid":"` + upid + `","node":"localhost","starttime":6,"worker_type":"verify","worker_id":"store1","user":"root@pam"},` +
 			`{"upid":"` + upid + `","node":"localhost","starttime":7,"endtime":8,"worker_type":"prune","worker_id":"store1","user":"root@pam","status":"unexpected error"}]}`))
 	})
-	ts, err := p.ListTasks(context.Background(), "ignored")
+	ts, err := p.ListTasks(context.Background(), provider.TaskFilter{Node: "ignored"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,5 +133,22 @@ func TestRawRoutesMethodParams(t *testing.T) {
 	}
 	if got.Method != "POST" || got.PostForm.Get("b") != "2" || got.URL.RawQuery != "" {
 		t.Errorf("POST routed as %s ?%s form %v", got.Method, got.URL.RawQuery, got.PostForm)
+	}
+}
+
+func TestListTasksFilters(t *testing.T) {
+	var q url.Values
+	p := newPBS(t, func(w http.ResponseWriter, r *http.Request) {
+		q = r.URL.Query()
+		w.Write([]byte(`{"data":[]}`))
+	})
+	if _, err := p.ListTasks(context.Background(), provider.TaskFilter{Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("running") != "1" {
+		t.Errorf("query = %v, want running=1", q)
+	}
+	if _, err := p.ListTasks(context.Background(), provider.TaskFilter{VMID: 100}); !errors.Is(err, provider.ErrUnsupported) {
+		t.Errorf("vmid filter: got %v, want ErrUnsupported", err)
 	}
 }
