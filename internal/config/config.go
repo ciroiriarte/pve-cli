@@ -26,13 +26,14 @@ type Context struct {
 
 // Profile is a connection target.
 type Profile struct {
-	Provider  string         `yaml:"provider"` // "pve" | "pdm" | "pbs"
-	Server    string         `yaml:"server"`
-	Auth      AuthConfig     `yaml:"auth"`
-	Headers   Headers        `yaml:"headers,omitempty"`
-	TLS       TLSConfig      `yaml:"tls,omitempty"`
-	RateLimit RateLimit      `yaml:"rate_limit,omitempty"`
-	Defaults  ProfileDefault `yaml:"defaults,omitempty"`
+	Provider   string         `yaml:"provider"` // "pve" | "pdm" | "pbs"
+	Server     string         `yaml:"server"`
+	Auth       AuthConfig     `yaml:"auth"`
+	Headers    Headers        `yaml:"headers,omitempty"`
+	HeaderRefs HeaderRefs     `yaml:"header_refs,omitempty"`
+	TLS        TLSConfig      `yaml:"tls,omitempty"`
+	RateLimit  RateLimit      `yaml:"rate_limit,omitempty"`
+	Defaults   ProfileDefault `yaml:"defaults,omitempty"`
 }
 
 // RateLimit configures client-side request throttling.

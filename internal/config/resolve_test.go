@@ -147,6 +147,7 @@ func TestResolveHeadersRejectReservedAndMalformedInput(t *testing.T) {
 		for _, name := range []string{
 			"Upgrade", "Sec-WebSocket-Key", "sec-websocket-version", "Sec-WebSocket-Protocol",
 			"Sec-WebSocket-Extensions", "sEc-WeBsOcKeT-Custom", "Idempotency-Key", "X-Idempotency-Key",
+			"Accept-Encoding", "accept-encoding",
 		} {
 			if _, _, err := ValidateHeader(name, "value", "test"); err == nil {
 				t.Errorf("ValidateHeader(%q) succeeded; want reserved-header error", name)
@@ -240,10 +241,12 @@ func TestSameServerEndpointUsesEachProvidersDefaults(t *testing.T) {
 	}{
 		{"pve", "https://pve.example", "pdm", "https://pve.example:443", true},
 		{"pbs", "https://pbs.example", "pve", "https://pbs.example", false},
+		{"pve", "https://pbs.example", "pbs", "https://pbs.example", false},
+		{"pbs", "https://pbs.example:8443", "pve", "https://pbs.example:8443", true},
 		{"", "https://pve.example", "pve", "https://pve.example:443", true},
 	} {
-		if got := sameServerEndpoint(tc.providerA, tc.serverA, tc.providerB, tc.serverB); got != tc.want {
-			t.Errorf("sameServerEndpoint(%q, %q, %q, %q) = %t, want %t", tc.providerA, tc.serverA, tc.providerB, tc.serverB, got, tc.want)
+		if got := SameServerEndpoint(tc.providerA, tc.serverA, tc.providerB, tc.serverB); got != tc.want {
+			t.Errorf("SameServerEndpoint(%q, %q, %q, %q) = %t, want %t", tc.providerA, tc.serverA, tc.providerB, tc.serverB, got, tc.want)
 		}
 	}
 }
@@ -252,6 +255,328 @@ func TestHeaderFromMap(t *testing.T) {
 	got := HeaderFromMap(Headers{"X-Test": "value"})
 	if got.Get("X-Test") != "value" {
 		t.Errorf("HeaderFromMap value = %q", got.Get("X-Test"))
+	}
+}
+
+func TestResolveHeaderRefs(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PC_TEST_HEADER", "env-header-value")
+	if err := keyring.Set("pve-cli", "proxy-secret", "keyring-header-value"); err != nil {
+		t.Fatal(err)
+	}
+	f := baseFile()
+	p := f.Profiles["homelab"]
+	p.Headers = Headers{"X-Proxy-Project": "ops"}
+	p.HeaderRefs = HeaderRefs{
+		"X-From-Env":              "env:PC_TEST_HEADER",
+		"CF-Access-Client-Secret": "keyring://pve-cli/proxy-secret",
+	}
+	f.Profiles["homelab"] = p
+	var warn bytes.Buffer
+	s, err := Resolve(f, Overrides{Warn: &warn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"X-Proxy-Project":         "ops",
+		"X-From-Env":              "env-header-value",
+		"Cf-Access-Client-Secret": "keyring-header-value",
+	} {
+		if got := s.Headers[name]; got != want {
+			t.Errorf("header %s = %q, want %q", name, got, want)
+		}
+	}
+	if strings.Contains(warn.String(), "sensitive header") {
+		t.Errorf("header references must not trigger plaintext warnings: %q", warn.String())
+	}
+}
+
+func TestResolveHeaderRefsOverriddenOrSkippedNeverDereferenced(t *testing.T) {
+	t.Cleanup(keyring.MockInit)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PVE_CLI_TOKEN_SECRET", "envsecret")
+	t.Setenv("PC_TEST_UNSET_HEADER", "")
+
+	f := baseFile()
+	p := f.Profiles["homelab"]
+	p.HeaderRefs = HeaderRefs{
+		"X-Env-Ref":     "env:PC_TEST_UNSET_HEADER",
+		"X-Keyring-Ref": "keyring://pve-cli/locked",
+	}
+	f.Profiles["homelab"] = p
+
+	t.Run("overridden by env and flag", func(t *testing.T) {
+		keyring.MockInitWithError(errors.New("keyring locked"))
+		t.Setenv("PVE_CLI_HEADERS", "X-Env-Ref: from-env")
+		s, err := Resolve(f, Overrides{Headers: []string{"x-keyring-ref: from-flag"}})
+		if err != nil {
+			t.Fatalf("overridden header refs should not be resolved: %v", err)
+		}
+		if got := s.Headers["X-Env-Ref"]; got != "from-env" {
+			t.Errorf("X-Env-Ref = %q, want from-env", got)
+		}
+		if got := s.Headers["X-Keyring-Ref"]; got != "from-flag" {
+			t.Errorf("X-Keyring-Ref = %q, want from-flag", got)
+		}
+	})
+
+	t.Run("skipped when effective endpoint differs", func(t *testing.T) {
+		keyring.MockInitWithError(errors.New("keyring locked"))
+		t.Setenv("PVE_CLI_HEADERS", "")
+		var warn bytes.Buffer
+		s, err := Resolve(f, Overrides{Server: "https://other.example:8006", Warn: &warn})
+		if err != nil {
+			t.Fatalf("skipped header refs should not be resolved: %v", err)
+		}
+		if len(s.Headers) != 0 {
+			t.Errorf("skipped profile headers were sent: %#v", s.Headers)
+		}
+		for _, want := range []string{"saved headers", "were not sent", "https://other.example:8006", "provider pve"} {
+			if !strings.Contains(warn.String(), want) {
+				t.Errorf("warning %q does not contain %q", warn.String(), want)
+			}
+		}
+	})
+
+	t.Run("overridden by flag only", func(t *testing.T) {
+		keyring.MockInitWithError(errors.New("keyring locked"))
+		t.Setenv("PVE_CLI_HEADERS", "")
+		s, err := Resolve(f, Overrides{Headers: []string{
+			"X-Env-Ref: flag-env",
+			"X-Keyring-Ref: flag-keyring",
+		}})
+		if err != nil {
+			t.Fatalf("flag-overridden header refs should not be resolved: %v", err)
+		}
+		if s.Headers["X-Env-Ref"] != "flag-env" || s.Headers["X-Keyring-Ref"] != "flag-keyring" {
+			t.Errorf("headers = %#v", s.Headers)
+		}
+	})
+}
+
+func TestResolveHeaderRefsUnavailableOrInvalid(t *testing.T) {
+	t.Cleanup(keyring.MockInit)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PVE_CLI_TOKEN_SECRET", "envsecret")
+	t.Setenv("PC_TEST_EMPTY_HEADER", "")
+	t.Setenv("PC_TEST_BAD_HEADER", "ok\r\nInjected: nope")
+
+	t.Run("unset env ref", func(t *testing.T) {
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.HeaderRefs = HeaderRefs{"X-Env-Ref": "env:PC_TEST_EMPTY_HEADER"}
+		f.Profiles["homelab"] = p
+		_, err := Resolve(f, Overrides{})
+		if err == nil {
+			t.Fatal("expected an error for a ref resolving to an empty value")
+		}
+		for _, want := range []string{`profile "homelab" header_refs`, `"X-Env-Ref"`, "env:PC_TEST_EMPTY_HEADER", "empty value"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) {
+			t.Errorf("error type = %T, want *config.Error", err)
+		}
+	})
+
+	t.Run("locked keyring ref", func(t *testing.T) {
+		keyring.MockInitWithError(errors.New("keyring locked"))
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.HeaderRefs = HeaderRefs{"X-Keyring-Ref": "keyring://pve-cli/locked"}
+		f.Profiles["homelab"] = p
+		_, err := Resolve(f, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), `"X-Keyring-Ref"`) || !strings.Contains(err.Error(), "keyring") {
+			t.Fatalf("expected a clear keyring error, got %v", err)
+		}
+	})
+
+	t.Run("resolved value has control bytes", func(t *testing.T) {
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.HeaderRefs = HeaderRefs{"X-Bad-Ref": "env:PC_TEST_BAD_HEADER"}
+		f.Profiles["homelab"] = p
+		_, err := Resolve(f, Overrides{})
+		if err == nil {
+			t.Fatal("expected validation failure for a resolved value with control bytes")
+		}
+		for _, want := range []string{`"X-Bad-Ref"`, "env:PC_TEST_BAD_HEADER", "control bytes"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "Injected") {
+			t.Errorf("error leaked the resolved header value: %v", err)
+		}
+	})
+
+	t.Run("invalid header ref syntax", func(t *testing.T) {
+		for _, ref := range []string{"", "env:", "not-a-ref", "keyring://pve-cli"} {
+			f := baseFile()
+			p := f.Profiles["homelab"]
+			p.HeaderRefs = HeaderRefs{"X-Bad-Ref": ref}
+			f.Profiles["homelab"] = p
+			_, err := Resolve(f, Overrides{})
+			if err == nil {
+				t.Errorf("header ref %q was accepted", ref)
+				continue
+			}
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) {
+				t.Errorf("error type for ref %q = %T, want *config.Error", ref, err)
+			}
+			if !strings.Contains(err.Error(), `header "X-Bad-Ref"`) {
+				t.Errorf("error %q does not name the header", err)
+			}
+		}
+	})
+
+	t.Run("same name in headers and header_refs", func(t *testing.T) {
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.Headers = Headers{"X-Dup": "literal"}
+		p.HeaderRefs = HeaderRefs{"x-dup": "env:PC_TEST_EMPTY_HEADER"}
+		f.Profiles["homelab"] = p
+		_, err := Resolve(f, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), `header "X-Dup"`) || !strings.Contains(err.Error(), "both headers and header_refs") {
+			t.Fatalf("expected duplicate header/header_refs error, got %v", err)
+		}
+	})
+}
+
+func TestResolvePlaintextHeaderWarnings(t *testing.T) {
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PVE_CLI_TOKEN_SECRET", "envsecret")
+
+	t.Run("profile plaintext sensitive header", func(t *testing.T) {
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.Headers = Headers{"X-API-Key": "profile-secret-value", "X-Proxy-Project": "ops"}
+		f.Profiles["homelab"] = p
+		var warn bytes.Buffer
+		if _, err := Resolve(f, Overrides{Warn: &warn}); err != nil {
+			t.Fatal(err)
+		}
+		got := warn.String()
+		for _, want := range []string{"sensitive header", `"X-Api-Key"`, "stored in plaintext", "header_refs"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("warning %q does not contain %q", got, want)
+			}
+		}
+		if strings.Contains(got, "profile-secret-value") || strings.Contains(got, "X-Proxy-Project") {
+			t.Errorf("unexpected warning content: %q", got)
+		}
+	})
+
+	t.Run("sensitive CLI header flag", func(t *testing.T) {
+		var warn bytes.Buffer
+		_, err := Resolve(baseFile(), Overrides{
+			Headers: []string{"CF-Access-Client-Secret: cli-secret-value"},
+			Warn:    &warn,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := warn.String()
+		for _, want := range []string{"sensitive header", `"Cf-Access-Client-Secret"`, "via --header", "header_refs"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("warning %q does not contain %q", got, want)
+			}
+		}
+		if strings.Contains(got, "cli-secret-value") {
+			t.Errorf("warning leaked the header value: %q", got)
+		}
+	})
+
+	t.Run("sensitive env header", func(t *testing.T) {
+		t.Setenv("PVE_CLI_HEADERS", "CF-Access-Client-Secret: env-secret-value")
+		var warn bytes.Buffer
+		if _, err := Resolve(baseFile(), Overrides{Warn: &warn}); err != nil {
+			t.Fatal(err)
+		}
+		got := warn.String()
+		for _, want := range []string{"sensitive header", `"Cf-Access-Client-Secret"`, "PVE_CLI_HEADERS"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("warning %q does not contain %q", got, want)
+			}
+		}
+		if strings.Contains(got, "env-secret-value") {
+			t.Errorf("warning leaked the header value: %q", got)
+		}
+	})
+
+	t.Run("non-sensitive and reference headers stay quiet", func(t *testing.T) {
+		t.Setenv("PC_TEST_HEADER", "ref-value")
+		f := baseFile()
+		p := f.Profiles["homelab"]
+		p.Headers = Headers{"X-Proxy-Project": "ops"}
+		p.HeaderRefs = HeaderRefs{"CF-Access-Client-Secret": "env:PC_TEST_HEADER"}
+		f.Profiles["homelab"] = p
+		var warn bytes.Buffer
+		if _, err := Resolve(f, Overrides{Warn: &warn}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(warn.String(), "sensitive header") {
+			t.Errorf("unexpected header warning: %q", warn.String())
+		}
+	})
+}
+
+func TestResolveProviderSwitchSkipsHeadersBothDirections(t *testing.T) {
+	t.Cleanup(keyring.MockInit)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PVE_CLI_TOKEN_SECRET", "envsecret")
+	t.Setenv("PC_TEST_HEADER", "resolved-value")
+
+	for _, tc := range []struct {
+		name             string
+		profileProvider  string
+		profileServer    string
+		overrideProvider string
+		wantSkipped      bool
+	}{
+		{"pve to pbs portless", "pve", "https://pbs.example", "pbs", true},
+		{"pbs to pve portless", "pbs", "https://pve.example", "pve", true},
+		{"same pbs endpoint", "pbs", "https://pbs.example", "", false},
+		{"explicit port same endpoint", "pve", "https://host.example:8443", "pbs", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := baseFile()
+			p := f.Profiles["homelab"]
+			p.Provider = tc.profileProvider
+			p.Server = tc.profileServer
+			p.Headers = Headers{"X-Saved": "saved"}
+			p.HeaderRefs = HeaderRefs{"X-Saved-Ref": "env:PC_TEST_HEADER"}
+			f.Profiles["homelab"] = p
+			var warn bytes.Buffer
+			s, err := Resolve(f, Overrides{Provider: tc.overrideProvider, Warn: &warn})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, hasHeader := s.Headers["X-Saved"]
+			_, hasRef := s.Headers["X-Saved-Ref"]
+			if tc.wantSkipped {
+				if hasHeader || hasRef {
+					t.Errorf("headers were sent across an endpoint-changing provider switch: %#v", s.Headers)
+				}
+				for _, want := range []string{"saved headers", "were not sent", "provider " + tc.profileProvider, "provider " + tc.overrideProvider, "pc config header set"} {
+					if !strings.Contains(warn.String(), want) {
+						t.Errorf("warning %q does not contain %q", warn.String(), want)
+					}
+				}
+			} else {
+				if !hasHeader || !hasRef {
+					t.Errorf("headers should be sent for the same endpoint: %#v (warning %q)", s.Headers, warn.String())
+				}
+				if strings.Contains(warn.String(), "were not sent") {
+					t.Errorf("unexpected skipped-headers warning: %q", warn.String())
+				}
+			}
+		})
 	}
 }
 

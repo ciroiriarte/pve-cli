@@ -175,10 +175,11 @@ func TestTicketLoginAndRuntimeCarryCustomHeaders(t *testing.T) {
 	}
 }
 
-func TestAuthLoginChangedServerSkipsAndClearsSavedHeaders(t *testing.T) {
+func TestAuthLoginChangedServerClearsSavedHeadersAndRefs(t *testing.T) {
 	totpEnv(t)
 	noTTY(t)
 	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PC_TEST_OLD_HEADER", "old-header-secret")
 	ts := newTOTPServer(t)
 	path := config.DefaultPath()
 	if err := config.Save(path, &config.File{
@@ -186,9 +187,11 @@ func TestAuthLoginChangedServerSkipsAndClearsSavedHeaders(t *testing.T) {
 		Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
 		Profiles: map[string]config.Profile{
 			"tfa": {
-				Provider: "pve", Server: "https://old.example:8006",
-				Auth:    config.AuthConfig{Type: "ticket", User: totpUser},
-				Headers: config.Headers{"X-Login-Route": "old-server-only"},
+				Provider:   "pve",
+				Server:     "https://old.example:8006",
+				Auth:       config.AuthConfig{Type: "ticket", User: totpUser},
+				Headers:    config.Headers{"X-Login-Route": "old-server-only"},
+				HeaderRefs: config.HeaderRefs{"CF-Access-Client-Secret": "env:PC_TEST_OLD_HEADER"},
 			},
 		},
 	}); err != nil {
@@ -202,10 +205,13 @@ func TestAuthLoginChangedServerSkipsAndClearsSavedHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth login with changed server: %v", err)
 	}
-	for _, want := range []string{"saved headers", "were not sent", "pc config header set"} {
+	for _, want := range []string{"saved headers", "were removed", "pc config header set"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr warning %q does not contain %q", stderr, want)
 		}
+	}
+	if strings.Contains(stderr, "were not sent") {
+		t.Errorf("changed-server header warning should say removed, not 'were not sent': %q", stderr)
 	}
 	ts.mu.Lock()
 	for i, got := range ts.headers {
@@ -218,8 +224,73 @@ func TestAuthLoginChangedServerSkipsAndClearsSavedHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Profiles["tfa"].Headers) != 0 {
-		t.Errorf("old-server headers were persisted on new profile: %#v", f.Profiles["tfa"].Headers)
+	if len(f.Profiles["tfa"].Headers) != 0 || len(f.Profiles["tfa"].HeaderRefs) != 0 {
+		t.Errorf("old-server headers/refs were persisted on new profile: headers=%#v refs=%#v", f.Profiles["tfa"].Headers, f.Profiles["tfa"].HeaderRefs)
+	}
+}
+
+// A portless hostname reaches a different port on PVE/PDM (443) than on PBS
+// (8007). Switching providers in either direction therefore changes the
+// endpoint and must clear saved headers and header references.
+func TestAuthLoginProviderSwitchClearsSavedHeadersBothDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name, existingProvider, loginProvider string
+	}{
+		{"pbs to pve", "pbs", "pve"},
+		{"pve to pbs", "pve", "pbs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			totpEnv(t)
+			noTTY(t)
+			t.Setenv("PVE_CLI_HEADERS", "")
+			t.Setenv("PC_TEST_OLD_HEADER", "old-header-secret")
+			path := config.DefaultPath()
+			if err := config.Save(path, &config.File{
+				CurrentContext: "tfa",
+				Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
+				Profiles: map[string]config.Profile{
+					"tfa": {
+						Provider:   tc.existingProvider,
+						Server:     "https://portless.example",
+						Auth:       config.AuthConfig{Type: "token", TokenID: "u@pve!c"},
+						Headers:    config.Headers{"X-Login-Route": "old-server-only"},
+						HeaderRefs: config.HeaderRefs{"CF-Access-Client-Id": "env:PC_TEST_OLD_HEADER"},
+					},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var err error
+			stderr := captureStderr(t, func() {
+				_, err = runCLI(t, "auth", "login", "https://portless.example",
+					"--provider", tc.loginProvider,
+					"--user", totpUser, "--password-ref", "env:PC_TEST_TOTP_PW",
+					"--profile", "tfa", "--fingerprint", "sha256:AB")
+			})
+			if err != nil {
+				t.Fatalf("auth login with provider switch: %v", err)
+			}
+			for _, want := range []string{"saved headers", "were removed", "pc config header set"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr warning %q does not contain %q", stderr, want)
+				}
+			}
+			if strings.Contains(stderr, "were not sent") {
+				t.Errorf("provider-switch header warning should say removed, not 'were not sent': %q", stderr)
+			}
+			f, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := f.Profiles["tfa"]
+			if len(p.Headers) != 0 || len(p.HeaderRefs) != 0 {
+				t.Errorf("headers/refs survived endpoint-changing provider switch: headers=%#v refs=%#v", p.Headers, p.HeaderRefs)
+			}
+			if p.Provider != tc.loginProvider {
+				t.Errorf("provider = %q, want %q", p.Provider, tc.loginProvider)
+			}
+		})
 	}
 }
 

@@ -218,14 +218,20 @@ func Resolve(f *File, ov Overrides) (*Settings, error) {
 	}
 	s.Server = WithDefaultPort(s.Provider, s.Server)
 	var profileHeaders Headers
-	if profName != "" && len(sel.prof.Headers) > 0 {
-		if SameServer(s.Provider, sel.prof.Server, s.Server) {
+	var profileHeaderRefs HeaderRefs
+	if profName != "" && (len(sel.prof.Headers) > 0 || len(sel.prof.HeaderRefs) > 0) {
+		if SameServerEndpoint(sel.prof.Provider, sel.prof.Server, s.Provider, s.Server) {
 			profileHeaders = sel.prof.Headers
+			profileHeaderRefs = sel.prof.HeaderRefs
 		} else {
-			warnProfileHeadersSkipped(ov.Warn, profName, sel.prof.Server, s.Server)
+			profileProvider := strings.ToLower(strings.TrimSpace(sel.prof.Provider))
+			if profileProvider == "" {
+				profileProvider = "pve"
+			}
+			warnProfileHeadersSkipped(ov.Warn, profName, profileProvider, sel.prof.Server, s.Provider, s.Server)
 		}
 	}
-	s.Headers, err = ResolveHeaders(profileHeaders, profName, ov.Headers)
+	s.Headers, err = ResolveHeaders(profileHeaders, profileHeaderRefs, profName, ov.Headers, ov.Warn)
 	if err != nil {
 		return nil, err
 	}
@@ -240,10 +246,13 @@ const PBSDefaultPort = "8007"
 // ports resolve to 443/80 for PVE/PDM, while PBS uses its configured API port,
 // 8007, regardless of scheme. Trailing slashes are ignored.
 func SameServer(provider, a, b string) bool {
-	return sameServerEndpoint(provider, a, provider, b)
+	return SameServerEndpoint(provider, a, provider, b)
 }
 
-func sameServerEndpoint(providerA, a, providerB, b string) bool {
+// SameServerEndpoint reports whether two server URLs identify the same API
+// endpoint when each URL is interpreted under its own provider's default port.
+// Use it whenever a profile's endpoint changes provider (e.g. pve <-> pbs).
+func SameServerEndpoint(providerA, a, providerB, b string) bool {
 	na, oka := normalizeServer(providerA, a)
 	nb, okb := normalizeServer(providerB, b)
 	return oka && okb && na == nb
@@ -296,11 +305,11 @@ func normalizeServer(provider, server string) (string, bool) {
 	return u.String(), true
 }
 
-func warnProfileHeadersSkipped(w io.Writer, profile, profileServer, effectiveServer string) {
+func warnProfileHeadersSkipped(w io.Writer, profile, profileProvider, profileServer, effectiveProvider, effectiveServer string) {
 	if w == nil {
 		w = os.Stderr
 	}
-	fmt.Fprintf(w, "[pc] warning: saved headers for profile %q were not sent because the effective server %q differs from the profile server %q; use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, effectiveServer, profileServer)
+	fmt.Fprintf(w, "[pc] warning: saved headers for profile %q were not sent because the effective endpoint %s (provider %s) differs from the profile endpoint %s (provider %s); use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, effectiveServer, effectiveProvider, profileServer, profileProvider)
 }
 
 // WithDefaultPort fills in PBS's API port (8007) when a pbs server URL names no
@@ -339,18 +348,39 @@ func (s *Settings) Validate() error {
 	return nil
 }
 
+// ValidateSecretRef checks that ref is a well-formed secret reference of the
+// form keyring://service/key or env:NAME without dereferencing it.
+func ValidateSecretRef(ref string) error {
+	switch {
+	case strings.HasPrefix(ref, "keyring://"):
+		rest := strings.TrimPrefix(ref, "keyring://")
+		service, key, ok := strings.Cut(rest, "/")
+		if !ok || service == "" || key == "" {
+			return fmt.Errorf("invalid keyring ref %q: want keyring://service/key", ref)
+		}
+		return nil
+	case strings.HasPrefix(ref, "env:"):
+		if strings.TrimPrefix(ref, "env:") == "" {
+			return fmt.Errorf("invalid env ref %q: want env:NAME", ref)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported secret ref scheme: %q (want keyring://service/key or env:NAME)", ref)
+	}
+}
+
 // ResolveSecretRef dereferences a secret reference of the form
 // keyring://service/key or env:NAME into its plaintext value. It is the shared
 // mechanism behind the ticket-auth secret_ref and CLI flags such as
 // `access realm --client-key-ref`, so both understand the same schemes.
 func ResolveSecretRef(ref string) (string, error) {
+	if err := ValidateSecretRef(ref); err != nil {
+		return "", err
+	}
 	switch {
 	case strings.HasPrefix(ref, "keyring://"):
 		rest := strings.TrimPrefix(ref, "keyring://")
-		service, key, ok := strings.Cut(rest, "/")
-		if !ok {
-			return "", fmt.Errorf("invalid keyring ref %q: want keyring://service/key", ref)
-		}
+		service, key, _ := strings.Cut(rest, "/")
 		v, err := keyring.Get(service, key)
 		if err != nil {
 			return "", fmt.Errorf("read secret from keyring (%s): %w", ref, err)

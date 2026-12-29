@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -180,7 +181,7 @@ func TestSetValueKeepsHeadersForNonServerKey(t *testing.T) {
 	}
 }
 
-func TestGetValueRedactsAggregateSecretsAndSensitiveHeaders(t *testing.T) {
+func TestGetValueRedactsAggregateSecretsAndAllHeaderValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeProfileWithHeaders(t, path, "https://pve.example", "pve")
 	f, err := Load(path)
@@ -189,6 +190,8 @@ func TestGetValueRedactsAggregateSecretsAndSensitiveHeaders(t *testing.T) {
 	}
 	profile := f.Profiles["home"]
 	profile.Auth.Secret = "profile-secret"
+	profile.Headers["Cf-Access-Jwt-Assertion"] = "jwt-header-value"
+	profile.HeaderRefs = HeaderRefs{"Cf-Access-Client-Secret": "env:CF_ACCESS_CLIENT_SECRET"}
 	f.Profiles["home"] = profile
 	if err := Save(path, f); err != nil {
 		t.Fatal(err)
@@ -199,25 +202,125 @@ func TestGetValueRedactsAggregateSecretsAndSensitiveHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetValue(%q): %v", dotted, err)
 		}
-		for _, secret := range []string{"profile-secret", "Bearer header-secret"} {
+		for _, secret := range []string{"profile-secret", "Bearer header-secret", "source-pc", "jwt-header-value"} {
 			if strings.Contains(got, secret) {
-				t.Errorf("GetValue(%q) leaked %q: %s", dotted, secret, got)
+				t.Errorf("GetValue(%q) leaked header/secret value %q: %s", dotted, secret, got)
 			}
 		}
 		if !strings.Contains(got, "***redacted***") {
 			t.Errorf("GetValue(%q) = %q, want a redaction marker", dotted, got)
 		}
-		if !strings.Contains(got, "source-pc") {
-			t.Errorf("GetValue(%q) = %q, want non-sensitive header value", dotted, got)
-		}
+	}
+	got, err := GetValue(path, "profiles.home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "env:CF_ACCESS_CLIENT_SECRET") {
+		t.Errorf("aggregate profile output should keep header_refs references visible: %s", got)
 	}
 
-	got, err := GetValue(path, "profiles.home.auth.secret")
+	got, err = GetValue(path, "profiles.home.auth.secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "profile-secret" {
 		t.Errorf("explicit secret leaf = %q, want the requested value", got)
+	}
+}
+
+func TestSetValueRejectsHeaderPaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, &File{Profiles: map[string]Profile{
+		"home": {
+			Provider:   "pve",
+			Server:     "https://pve.example",
+			Headers:    Headers{"X-Code": "00123"},
+			HeaderRefs: HeaderRefs{"CF-Access-Client-Secret": "env:CF_ACCESS_CLIENT_SECRET"},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dotted := range []string{
+		"profiles.home.headers",
+		"profiles.home.headers.X-Code",
+		"profiles.home.headers.X-New",
+		"profiles.home.header_refs",
+		"profiles.home.header_refs.X-New",
+	} {
+		cleared, err := SetValue(path, dotted, "changed")
+		if err == nil {
+			t.Errorf("SetValue(%q) succeeded; want rejection", dotted)
+			continue
+		}
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) {
+			t.Errorf("SetValue(%q) error = %T %v, want *config.Error", dotted, err, err)
+		}
+		if cleared {
+			t.Errorf("SetValue(%q) reported cleared headers on rejection", dotted)
+		}
+		for _, want := range []string{dotted, "pc config header set"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("SetValue(%q) error %q does not mention %q", dotted, err, want)
+			}
+		}
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers["X-Code"]; got != "00123" {
+		t.Errorf("X-Code after rejected sets = %q, want literal 00123 unchanged", got)
+	}
+	if got := f.Profiles["home"].HeaderRefs["CF-Access-Client-Secret"]; got != "env:CF_ACCESS_CLIENT_SECRET" {
+		t.Errorf("header ref after rejected sets = %q", got)
+	}
+}
+
+func TestSetValueClearsHeaderRefsWhenEndpointChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, &File{Profiles: map[string]Profile{
+		"home": {
+			Provider:   "pbs",
+			Server:     "https://pbs.example",
+			HeaderRefs: HeaderRefs{"CF-Access-Client-Secret": "env:CF_ACCESS_CLIENT_SECRET"},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := SetValue(path, "profiles.home.provider", "pve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("SetValue reported no cleared headers for a refs-only profile whose provider changed endpoint")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].HeaderRefs; len(got) != 0 {
+		t.Errorf("header_refs after provider change = %#v, want none", got)
+	}
+}
+
+func TestSetValueClearsHeadersWhenProviderChangesFromPVEToPBS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeProfileWithHeaders(t, path, "https://pve.example", "pve")
+	cleared, err := SetValue(path, "profiles.home.provider", "pbs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("SetValue reported no cleared headers for a pve -> pbs portless endpoint change")
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers; len(got) != 0 {
+		t.Errorf("headers after pve -> pbs change = %#v, want none", got)
 	}
 }
 

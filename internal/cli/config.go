@@ -19,6 +19,7 @@ import (
 
 	"github.com/ciroiriarte/pve-cli/internal/auth"
 	"github.com/ciroiriarte/pve-cli/internal/config"
+	"github.com/ciroiriarte/pve-cli/internal/output"
 	"github.com/ciroiriarte/pve-cli/internal/protocol"
 	"github.com/ciroiriarte/pve-cli/internal/provider"
 	"github.com/ciroiriarte/pve-cli/internal/transport"
@@ -79,14 +80,15 @@ func newConfigViewCmd() *cobra.Command {
 			for name, p := range f.Profiles {
 				if p.Auth.Secret != "" {
 					p.Auth.Secret = "***redacted***"
-					f.Profiles[name] = p
 				}
-				for headerName := range p.Headers {
-					if config.SensitiveHeaderName(headerName) {
-						p.Headers[headerName] = "***redacted***"
-						f.Profiles[name] = p
+				if len(p.Headers) > 0 {
+					redacted := make(config.Headers, len(p.Headers))
+					for headerName := range p.Headers {
+						redacted[headerName] = "***redacted***"
 					}
+					p.Headers = redacted
 				}
+				f.Profiles[name] = p
 			}
 			b, err := yaml.Marshal(f)
 			if err != nil {
@@ -100,8 +102,27 @@ func newConfigViewCmd() *cobra.Command {
 
 func newConfigHeaderCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "header", Short: "Manage custom HTTP headers on the selected profile"}
+	cmd.AddCommand(
+		newConfigHeaderListCmd(a),
+		newConfigHeaderSetCmd(a),
+		newConfigHeaderDeleteCmd(a),
+	)
+	return cmd
+}
+
+// configHeaderEntry is one persisted header in config header list output.
+// Value holds a literal value and Ref holds a header_refs reference; both are
+// omitted unless --show-values is passed.
+type configHeaderEntry struct {
+	Name  string `json:"name" yaml:"name"`
+	Value string `json:"value,omitempty" yaml:"value,omitempty"`
+	Ref   string `json:"ref,omitempty" yaml:"ref,omitempty"`
+	raw   string
+}
+
+func newConfigHeaderListCmd(a *app) *cobra.Command {
 	var showValues bool
-	listCmd := &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List header names on the selected profile",
 		Args:  cobra.NoArgs,
@@ -110,90 +131,231 @@ func newConfigHeaderCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			type headerEntry struct {
-				name, raw, value string
-			}
-			entries := make([]headerEntry, 0, len(profile.Headers))
+			entries := make([]configHeaderEntry, 0, len(profile.Headers)+len(profile.HeaderRefs))
 			for raw, value := range profile.Headers {
-				name := raw
-				if canonical, err := config.CanonicalHeaderName(raw, ""); err == nil {
-					if _, _, err := config.ValidateHeader(raw, value, ""); err == nil {
-						name = canonical
-					}
-				}
-				entries = append(entries, headerEntry{name: name, raw: raw, value: value})
+				entries = append(entries, configHeaderEntry{
+					Name: displayHeaderName(raw, value, false), Value: value, raw: raw,
+				})
+			}
+			for raw, ref := range profile.HeaderRefs {
+				entries = append(entries, configHeaderEntry{
+					Name: displayHeaderName(raw, "", true), Ref: ref, raw: raw,
+				})
 			}
 			sort.Slice(entries, func(i, j int) bool {
-				if entries[i].name == entries[j].name {
+				if entries[i].Name != entries[j].Name {
+					return entries[i].Name < entries[j].Name
+				}
+				if entries[i].raw != entries[j].raw {
 					return entries[i].raw < entries[j].raw
 				}
-				return entries[i].name < entries[j].name
+				return entries[i].Ref+entries[i].Value < entries[j].Ref+entries[j].Value
 			})
-			for _, entry := range entries {
-				if showValues {
-					fmt.Fprintf(os.Stdout, "%s: %s\n", entry.name, entry.value)
-				} else {
-					fmt.Fprintln(os.Stdout, entry.name)
-				}
+			opts, err := a.outputOptions()
+			if err != nil {
+				return err
 			}
-			return nil
-		},
-	}
-	listCmd.Flags().BoolVar(&showValues, "show-values", false, "include persisted header values in the output")
-	cmd.AddCommand(
-		listCmd,
-		&cobra.Command{
-			Use:   "set <Name: value>",
-			Short: "Set a custom header on the selected profile",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(_ *cobra.Command, args []string) error {
-				f, profileName, profile, err := selectedHeaderProfile(a)
-				if err != nil {
-					return err
-				}
-				name, value, err := config.ParseHeaderLine(args[0], "pc config header set")
-				if err != nil {
-					return err
-				}
-				headers, err := config.NormalizeHeaders(profile.Headers, fmt.Sprintf("profile %q headers", profileName))
-				if err != nil {
-					return err
-				}
-				headers[name] = value
-				profile.Headers = headers
-				f.Profiles[profileName] = profile
-				return config.Save(config.DefaultPath(), f)
-			},
-		},
-		&cobra.Command{
-			Use:   "remove <name>",
-			Short: "Remove a custom header (idempotent if absent)",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(_ *cobra.Command, args []string) error {
-				f, profileName, profile, err := selectedHeaderProfile(a)
-				if err != nil {
-					return err
-				}
-				removeName := args[0]
-				canonical, canonicalErr := config.CanonicalHeaderName(removeName, "pc config header remove")
-				for existing := range profile.Headers {
-					if strings.EqualFold(existing, removeName) {
-						delete(profile.Headers, existing)
+			switch opts.Format {
+			case output.Table:
+				for _, entry := range entries {
+					if !showValues {
+						fmt.Fprintln(os.Stdout, entry.Name)
 						continue
 					}
-					if canonicalErr == nil {
-						existingCanonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
-						if err == nil && existingCanonical == canonical {
-							delete(profile.Headers, existing)
-						}
+					if entry.Ref != "" {
+						fmt.Fprintf(os.Stdout, "%s (ref): %s\n", entry.Name, entry.Ref)
+					} else {
+						fmt.Fprintf(os.Stdout, "%s: %s\n", entry.Name, entry.Value)
 					}
 				}
-				f.Profiles[profileName] = profile
-				return config.Save(config.DefaultPath(), f)
-			},
+				return nil
+			case output.JSON, output.YAML:
+				if !showValues {
+					for i := range entries {
+						entries[i].Value = ""
+						entries[i].Ref = ""
+					}
+				}
+				return output.Render(os.Stdout, output.Tabular{Raw: entries}, opts)
+			default:
+				return fmt.Errorf("config header list supports table, json, or yaml output, not %q", string(opts.Format))
+			}
 		},
-	)
+	}
+	cmd.Flags().BoolVar(&showValues, "show-values", false, "include persisted header values or references in the output")
 	return cmd
+}
+
+// displayHeaderName returns the canonical spelling for a valid header name and
+// the raw spelling for malformed/reserved legacy entries, which list tolerates.
+func displayHeaderName(raw, value string, isRef bool) string {
+	if isRef {
+		if _, _, err := config.ValidateHeader(raw, "", ""); err != nil {
+			return raw
+		}
+	} else if _, _, err := config.ValidateHeader(raw, value, ""); err != nil {
+		return raw
+	}
+	canonical, err := config.CanonicalHeaderName(raw, "")
+	if err != nil {
+		return raw
+	}
+	return canonical
+}
+
+func newConfigHeaderSetCmd(a *app) *cobra.Command {
+	var ref string
+	cmd := &cobra.Command{
+		Use:   "set <name> [value]",
+		Short: "Set a custom header on the selected profile",
+		Long: "Set a literal header with `set 'Name: value'` (or `set <name> <value>`), or save\n" +
+			"a reference in profile header_refs with `--ref env:NAME|keyring://service/key`.\n\n" +
+			"Omit the value for a bare header name to read the value from stdin (or prompt\n" +
+			"without echo on a terminal) and store it in the OS keyring; only the keyring\n" +
+			"reference is written to the config file.\n\n" +
+			"Literal values are stored in the config file in plaintext; sensitive-looking\n" +
+			"names warn on stderr.",
+		Example: "  pc config header set 'X-Proxy-Project: operations'\n" +
+			"  pc config header set CF-Access-Client-Id --ref env:CF_ACCESS_CLIENT_ID\n" +
+			"  pc config header set CF-Access-Client-Secret --ref keyring://pve-cli/cf-access-secret\n" +
+			"  pc config header set CF-Access-Client-Secret   # prompt/stdin -> OS keyring\n" +
+			"  printf '%s\\n' \"$SECRET\" | pc config header set CF-Access-Client-Secret\n" +
+			"  printf '%s\\n' \"$SECRET\" | pc config header set CF-Access-Client-Secret -",
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			f, profileName, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			headers, refs, err := config.NormalizeHeaderSources(profile.Headers, profile.HeaderRefs, profileName)
+			if err != nil {
+				return err
+			}
+			if ref != "" {
+				if len(args) != 1 {
+					return fmt.Errorf("--ref takes only a header name; pass either --ref or a literal value, not both")
+				}
+				name, err := config.ValidateHeaderReference(args[0], ref, "pc config header set")
+				if err != nil {
+					return err
+				}
+				delete(headers, name)
+				refs[name] = ref
+				return saveProfileHeaderMaps(f, profileName, profile, headers, refs)
+			}
+			// A value from stdin is stored in the OS keyring instead of the
+			// file: either `set <name>` (prompt on a terminal, read stdin on a
+			// pipe) or `set <name> -` explicitly.
+			readSecret := len(args) == 1 && !strings.Contains(args[0], ":") || len(args) == 2 && args[1] == "-"
+			if !readSecret {
+				var name, value string
+				if len(args) == 2 {
+					name, value = args[0], args[1]
+				} else {
+					name, value, err = config.ParseHeaderLine(args[0], "pc config header set")
+					if err != nil {
+						return err
+					}
+				}
+				canonical, validated, err := config.ValidateHeader(name, value, "pc config header set")
+				if err != nil {
+					return err
+				}
+				delete(refs, canonical)
+				headers[canonical] = validated
+				if config.SensitiveHeaderName(canonical) {
+					fmt.Fprintf(stderrWriter(), "[pc] warning: plaintext sensitive header %q is stored in the config file and was passed on the command line (visible in shell history and the process table); use `pc config header set %s --ref env:NAME|keyring://service/key` or omit the value to store it in the OS keyring\n", canonical, canonical)
+				}
+				return saveProfileHeaderMaps(f, profileName, profile, headers, refs)
+			}
+			canonical, _, err := config.ValidateHeader(args[0], "", "pc config header set")
+			if err != nil {
+				return err
+			}
+			value, err := promptSecret(fmt.Sprintf("Header value for %s: ", canonical))
+			if errors.Is(err, io.EOF) {
+				return fmt.Errorf("header %q: no value on stdin; pass a literal value, use --ref env:NAME|keyring://service/key, or omit the value on a terminal to prompt", canonical)
+			}
+			if err != nil {
+				return fmt.Errorf("read header %q value from stdin: %w", canonical, err)
+			}
+			if value == "" {
+				return fmt.Errorf("header %q value is empty; pass a literal value, use --ref, or provide a non-empty secret", canonical)
+			}
+			_, validated, err := config.ValidateHeader(canonical, value, "pc config header set")
+			if err != nil {
+				return err
+			}
+			key := headerKeyringKey(profileName, canonical)
+			if err := keyring.Set(keyringService, key, validated); err != nil {
+				return fmt.Errorf("store header %q in the OS keyring: %w", canonical, err)
+			}
+			delete(headers, canonical)
+			refs[canonical] = fmt.Sprintf("keyring://%s/%s", keyringService, key)
+			return saveProfileHeaderMaps(f, profileName, profile, headers, refs)
+		},
+	}
+	cmd.Flags().StringVar(&ref, "ref", "", "save a reference instead of a literal value: env:NAME or keyring://service/key")
+	return cmd
+}
+
+func newConfigHeaderDeleteCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:     "delete <name>",
+		Aliases: []string{"remove"},
+		Short:   "Delete a custom header (idempotent if absent)",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			f, profileName, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			removeHeaderName(profile.Headers, args[0], profileName)
+			removeHeaderName(profile.HeaderRefs, args[0], profileName)
+			if len(profile.Headers) == 0 {
+				profile.Headers = nil
+			}
+			if len(profile.HeaderRefs) == 0 {
+				profile.HeaderRefs = nil
+			}
+			f.Profiles[profileName] = profile
+			return config.Save(config.DefaultPath(), f)
+		},
+	}
+}
+
+func removeHeaderName[V any](headers map[string]V, removeName, profileName string) {
+	canonical, canonicalErr := config.CanonicalHeaderName(removeName, "pc config header delete")
+	for existing := range headers {
+		if strings.EqualFold(existing, removeName) {
+			delete(headers, existing)
+			continue
+		}
+		if canonicalErr != nil {
+			continue
+		}
+		existingCanonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
+		if err == nil && existingCanonical == canonical {
+			delete(headers, existing)
+		}
+	}
+}
+
+func saveProfileHeaderMaps(f *config.File, profileName string, profile config.Profile, headers config.Headers, refs config.HeaderRefs) error {
+	if len(headers) == 0 {
+		headers = nil
+	}
+	if len(refs) == 0 {
+		refs = nil
+	}
+	profile.Headers = headers
+	profile.HeaderRefs = refs
+	f.Profiles[profileName] = profile
+	return config.Save(config.DefaultPath(), f)
+}
+
+func headerKeyringKey(profile, canonicalHeader string) string {
+	return fmt.Sprintf("header:%s:%s", profile, canonicalHeader)
 }
 
 func selectedHeaderProfile(a *app) (*config.File, string, config.Profile, error) {
@@ -528,16 +690,13 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				}
 			}
 
-			warnedHeadersMismatch := false
 			if auth.Type == "ticket" {
 				existing := f.Profiles[profile]
-				profileHeaders := existing.Headers
-				if len(profileHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
-					warnProfileHeadersSkipped(profile, existing.Server, server)
-					profileHeaders = nil
-					warnedHeadersMismatch = true
+				profileHeaders, profileRefs := existing.Headers, existing.HeaderRefs
+				if !config.SameServerEndpoint(existing.Provider, existing.Server, provider, server) {
+					profileHeaders, profileRefs = nil, nil
 				}
-				headers, err := config.ResolveHeaders(profileHeaders, profile, a.headers)
+				headers, err := config.ResolveHeaders(profileHeaders, profileRefs, profile, a.headers, nil)
 				if err != nil {
 					return err
 				}
@@ -567,19 +726,19 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				f.Contexts = map[string]config.Context{}
 			}
 			existing := f.Profiles[profile]
-			preservedHeaders := existing.Headers
-			if len(preservedHeaders) > 0 && !config.SameServer(provider, existing.Server, server) {
-				preservedHeaders = nil
-				if auth.Type != "ticket" || !warnedHeadersMismatch {
-					warnProfileHeadersSkipped(profile, existing.Server, server)
-				}
+			preservedHeaders, preservedRefs := existing.Headers, existing.HeaderRefs
+			if (len(preservedHeaders) > 0 || len(preservedRefs) > 0) &&
+				!config.SameServerEndpoint(existing.Provider, existing.Server, provider, server) {
+				preservedHeaders, preservedRefs = nil, nil
+				warnProfileHeadersRemoved(profile, existing.Provider, existing.Server, provider, server)
 			}
 
 			prof := config.Profile{
-				Provider: orElse(provider, "pve"),
-				Server:   server,
-				Auth:     auth,
-				Headers:  preservedHeaders,
+				Provider:   orElse(provider, "pve"),
+				Server:     server,
+				Auth:       auth,
+				Headers:    preservedHeaders,
+				HeaderRefs: preservedRefs,
 			}
 			prof.TLS.Fingerprint = fingerprint
 			if insecure {
@@ -624,8 +783,8 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 	return cmd
 }
 
-func warnProfileHeadersSkipped(profile, profileServer, targetServer string) {
-	fmt.Fprintf(stderrWriter(), "[pc] warning: saved headers for profile %q were not sent because target server %q differs from profile server %q; use --header/PVE_CLI_HEADERS or set the profile server and re-run `pc config header set` to bind headers to this server\n", profile, targetServer, profileServer)
+func warnProfileHeadersRemoved(profile, previousProvider, previousServer, newProvider, newServer string) {
+	fmt.Fprintf(stderrWriter(), "[pc] warning: saved headers (including header references) for profile %q were removed because the new endpoint %s (provider %s) differs from the previous profile endpoint %s (provider %s); re-run `pc config header set` to bind headers to this server\n", profile, newServer, orElse(newProvider, "pve"), previousServer, orElse(previousProvider, "pve"))
 }
 
 // verifyTicketLogin performs a ticket login at `auth login` time when a
@@ -730,7 +889,7 @@ func promptYesNo(prompt string) bool {
 // `--client-key -`) it reads a single line and strips only the trailing newline
 // — intentional leading/trailing spaces in a secret are preserved.
 func promptSecret(prompt string) (string, error) {
-	if isInputTTY() {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)
 		b, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr) // the suppressed Enter leaves the cursor mid-line

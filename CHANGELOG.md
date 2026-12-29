@@ -7,12 +7,25 @@ surface may change between minor releases.
 ## [Unreleased]
 
 - **Added**: custom HTTP headers for API requests, ticket login, and console
-  WebSocket upgrades. Configure them per profile (`profiles.<name>.headers`),
-  with repeatable `--header` flags, or via newline-separated
-  `PVE_CLI_HEADERS`. Persisted headers are bound to the profile endpoint and
-  skipped with a warning when `--server`/`PVE_CLI_SERVER` selects a different
-  endpoint. New `pc config header list|set|remove` commands manage saved
-  headers; values are hidden unless `--show-values` is passed.
+  WebSocket upgrades, e.g. for Cloudflare Access service tokens. Configure
+  them per profile with literal `profiles.<name>.headers` or secret references
+  in `profiles.<name>.header_refs` (`env:NAME` or
+  `keyring://service/key`, resolved only when the header is sent), with
+  repeatable `--header` flags, or via newline-separated `PVE_CLI_HEADERS`.
+  `pc config header set <name>` with the value omitted (or `-`) reads it from
+  stdin (prompting without echo on a terminal) and stores it in the OS keyring;
+  `--ref` saves an `env:`/`keyring://` reference. New `pc config header
+  list|set|delete` commands manage saved headers (`remove` remains an alias);
+  `list` supports `-o json|yaml`, hides values and refs unless `--show-values`
+  is passed, and tolerates legacy malformed names. Persisted headers and refs
+  are bound to the profile endpoint using provider-aware port defaults, skipped
+  with a warning when `--server`/`PVE_CLI_SERVER` or a provider change selects
+  a different endpoint, and cleared when a profile's effective endpoint
+  changes. Sensitive-looking plaintext headers warn on stderr; `pc config view`
+  and aggregate `config get` redact all header values; `pc config set` rejects
+  `headers`/`header_refs` paths; header validation errors exit with code 2.
+  `Accept-Encoding` is reserved. Docs include a Cloudflare Access service-token
+  example.
 
 ## [0.17.0] - 2026-12-29 — running tasks, guest locks and container console
 

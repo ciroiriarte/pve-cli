@@ -61,11 +61,19 @@ func GetValue(path, dotted string) (string, error) {
 // creating intermediate maps as needed, and writes it back. It reports whether
 // saved headers were cleared because a profile's effective endpoint changed.
 func SetValue(path, dotted, value string) (clearedHeaders bool, err error) {
+	keys := strings.Split(dotted, ".")
+	if len(keys) >= 3 && keys[0] == "profiles" && keys[1] != "" {
+		switch keys[2] {
+		case "headers":
+			return false, errf("key %q cannot be set with `pc config set`; use `pc config header set <name> <value>` or `pc config header set <name> --ref env:NAME|keyring://service/key`", dotted)
+		case "header_refs":
+			return false, errf("key %q cannot be set with `pc config set`; use `pc config header set <name> --ref env:NAME|keyring://service/key`", dotted)
+		}
+	}
 	m, err := loadMap(path)
 	if err != nil {
 		return false, err
 	}
-	keys := strings.Split(dotted, ".")
 	if isProfileEndpointPath(keys) {
 		clearedHeaders = clearHeadersForEndpointChange(m, keys[1], keys[2], value)
 	}
@@ -111,15 +119,19 @@ func clearHeadersForEndpointChange(m map[string]any, profileName, field, newValu
 	} else {
 		newProvider = newValue
 	}
-	if sameServerEndpoint(oldProvider, oldServer, newProvider, newServer) {
+	if SameServerEndpoint(oldProvider, oldServer, newProvider, newServer) {
 		return false
 	}
-	value, exists := profile["headers"]
-	if !exists {
-		return false
+	cleared := false
+	if value, exists := profile["headers"]; exists {
+		delete(profile, "headers")
+		cleared = cleared || hasConfiguredHeaders(value)
 	}
-	delete(profile, "headers")
-	return hasConfiguredHeaders(value)
+	if value, exists := profile["header_refs"]; exists {
+		delete(profile, "header_refs")
+		cleared = cleared || hasConfiguredHeaders(value)
+	}
+	return cleared
 }
 
 func hasConfiguredHeaders(value any) bool {
@@ -171,18 +183,22 @@ func redactAggregateValue(value any) any {
 }
 
 func redactHeaderValues(value any) any {
-	if headers, ok := value.(map[string]any); ok {
+	switch headers := value.(type) {
+	case map[string]any:
 		redacted := make(map[string]any, len(headers))
-		for name, headerValue := range headers {
-			if SensitiveHeaderName(name) {
-				redacted[name] = "***redacted***"
-			} else {
-				redacted[name] = redactAggregateValue(headerValue)
-			}
+		for name := range headers {
+			redacted[name] = "***redacted***"
 		}
 		return redacted
+	case map[string]string:
+		redacted := make(map[string]any, len(headers))
+		for name := range headers {
+			redacted[name] = "***redacted***"
+		}
+		return redacted
+	default:
+		return redactAggregateValue(value)
 	}
-	return redactAggregateValue(value)
 }
 
 func hasSecretValue(value any) bool {
