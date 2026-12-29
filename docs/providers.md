@@ -27,7 +27,7 @@ the current provider, before any request is sent, rather than guessing.
 | Command | `pve` | `pdm` | Notes |
 |---|:--:|:--:|---|
 | `node list/show` | ✅ | ✅ | PDM aggregates nodes across remotes (adds a `remote` column) |
-| `vm`/`ct list`, `guest list` | ✅ | ✅ | PDM lists across all remotes; guest rows gain a `remote` column |
+| `vm`/`ct list`, `guest list` | ✅ | ✅ | PDM lists across all remotes; guest rows gain a `remote` column. PDM's inventory doesn't report locks, so `lock` appears on PVE only |
 | `vm`/`ct show`, `status`, `pending`, `rrddata`, `firewall` | ✅ | ✅ | PDM proxies these to the remote; pass `--remote` if the vmid is shared |
 | power (start/stop/shutdown/reboot/suspend/resume) | ✅ | ✅* | PDM supports start/stop/shutdown/resume; reboot/suspend are PVE-only and refused on PDM |
 | `snapshot` (create/list/delete/rollback) | ✅ | ✅ | PDM proxied |

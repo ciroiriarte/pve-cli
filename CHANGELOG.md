@@ -6,6 +6,9 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Added**: `pc vm list`, `ct list` and `guest list` show locked guests: a `lock`
+  field in json/yaml, and a `lock` column when a listed guest is locked. PVE
+  only; PDM's inventory doesn't report locks (#74).
 - **Fixed**: `pc task list` left out running tasks on PVE, so an empty list could
   pass for "nothing is running". It now lists them, and adds `--running` and
   `--vmid` (PVE; `--running` also on PBS). PDM can't filter for running tasks, so
