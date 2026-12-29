@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -75,7 +76,7 @@ func TestDecodeErrorTranslatesLock(t *testing.T) {
 	if e.Kind != KindConflict {
 		t.Errorf("kind = %v, want KindConflict", e.Kind)
 	}
-	want := "VM 100 is locked by an active 'backup' task"
+	want := "VM 100 is locked (backup): a task may still be running, or an earlier one left the lock behind"
 	if e.Message != want {
 		t.Errorf("message = %q, want %q", e.Message, want)
 	}
@@ -137,5 +138,24 @@ func TestTaskStatusOK(t *testing.T) {
 	}
 	if (TaskStatus{Status: "running"}).Done() {
 		t.Error("running task should not be Done")
+	}
+}
+
+func TestTaskListRowNormalize(t *testing.T) {
+	cases := []struct{ row, status, exit string }{
+		{`{"status":"RUNNING"}`, "running", ""},
+		{`{"status":"OK","endtime":9}`, "stopped", "OK"},
+		{`{"status":"WARNINGS: 2","endtime":9}`, "stopped", "WARNINGS: 2"},
+		{`{"status":"migration aborted","endtime":9}`, "stopped", "migration aborted"},
+		{`{"upid":"UPID:x"}`, "stopped", "unknown"}, // archived without a result
+	}
+	for _, c := range cases {
+		var r TaskListRow
+		if err := json.Unmarshal([]byte(c.row), &r); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.Normalize(); st.Status != c.status || st.ExitStatus != c.exit {
+			t.Errorf("%s = %q/%q, want %q/%q", c.row, st.Status, st.ExitStatus, c.status, c.exit)
+		}
 	}
 }

@@ -102,11 +102,18 @@ type pbsTask struct {
 	Status     string `json:"status"`
 }
 
-// ListTasks lists recent tasks on the server (the node argument is ignored:
+// ListTasks lists recent tasks on the server (the node filter is ignored:
 // PBS is a single host).
-func (p *PBS) ListTasks(ctx context.Context, _ string) ([]protocol.TaskStatus, error) {
+func (p *PBS) ListTasks(ctx context.Context, f provider.TaskFilter) ([]protocol.TaskStatus, error) {
+	if f.VMID > 0 {
+		return nil, unsupported("guest tasks (--vmid)")
+	}
+	q := url.Values{}
+	if f.Running {
+		q.Set("running", "1")
+	}
 	var rows []pbsTask
-	if err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: fmt.Sprintf("/nodes/%s/tasks", Node)}, &rows); err != nil {
+	if err := p.cl.Do(ctx, &transport.Request{Method: "GET", Path: fmt.Sprintf("/nodes/%s/tasks", Node), Query: q}, &rows); err != nil {
 		return nil, err
 	}
 	out := make([]protocol.TaskStatus, 0, len(rows))

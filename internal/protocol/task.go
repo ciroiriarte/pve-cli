@@ -33,6 +33,27 @@ type TaskStatus struct {
 	PID        int    `json:"pid" yaml:"pid"`
 }
 
+// TaskListRow is a row of the PVE (and PDM-proxied) task list. Unlike the
+// single-task status endpoint, the list puts the exit result in `status` ("OK"
+// or an error) and marks a running task with "RUNNING". A row without a status is
+// an archived task whose result was never recorded, not a running one.
+type TaskListRow struct{ TaskStatus }
+
+// Normalize converts the row to the TaskStatus convention: "running", or
+// "stopped" with the result in ExitStatus ("unknown" if PVE has none).
+func (r TaskListRow) Normalize() TaskStatus {
+	st := r.TaskStatus
+	switch {
+	case strings.EqualFold(st.Status, "running"):
+		st.Status, st.ExitStatus = "running", ""
+	case st.Status == "":
+		st.Status, st.ExitStatus = "stopped", "unknown"
+	default:
+		st.Status, st.ExitStatus = "stopped", r.Status
+	}
+	return st
+}
+
 // LogLine is one line of a task's log output.
 type LogLine struct {
 	N    int    `json:"n"` // 1-based line number

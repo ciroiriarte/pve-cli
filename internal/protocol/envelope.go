@@ -73,7 +73,7 @@ func translate(statusCode int, body string) string {
 	if m := lockRe.FindStringSubmatch(trimmed); m != nil {
 		// e.g. "VM 100 is locked (backup)"
 		guest := guestPrefix(trimmed)
-		return fmt.Sprintf("%s is locked by an active '%s' task", guest, m[1])
+		return fmt.Sprintf("%s is locked (%s): a task may still be running, or an earlier one left the lock behind", guest, m[1])
 	}
 	if strings.Contains(trimmed, "no such") || strings.Contains(trimmed, "does not exist") {
 		return cleanProxmoxMessage(trimmed)
