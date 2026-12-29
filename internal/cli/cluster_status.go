@@ -9,6 +9,11 @@ import (
 	"github.com/ciroiriarte/pve-cli/internal/output"
 )
 
+// noClusterDetail describes a /cluster/status reply without a "cluster" entry.
+// PVE sends the same reply for a standalone node and for a cluster member whose
+// pmxcfs started while corosync was down, so it must not claim either.
+const noClusterDetail = "no cluster reported: standalone node, or corosync isn't running"
+
 func newClusterStatusCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -51,7 +56,7 @@ func newClusterStatusCmd(a *app) *cobra.Command {
 }
 
 // clusterStatusTable projects /cluster/status onto a node table and a one-line
-// summary. A standalone node has no "cluster" entry.
+// summary.
 func clusterStatusTable(rows []map[string]any) (output.Tabular, string) {
 	t := output.Tabular{Columns: []string{"node", "id", "ip", "online", "local"}, Raw: rows}
 	var cluster map[string]any
@@ -73,7 +78,7 @@ func clusterStatusTable(rows []map[string]any) (output.Tabular, string) {
 	}
 	sort.Slice(t.Rows, func(i, j int) bool { return t.Rows[i][0] < t.Rows[j][0] })
 	if cluster == nil {
-		return t, "standalone node (not clustered)"
+		return t, noClusterDetail
 	}
 	quorate := yesNo(cluster["quorate"])
 	if quorate == "" {

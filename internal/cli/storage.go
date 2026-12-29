@@ -141,6 +141,11 @@ func storageStatusTable(st map[string]any) output.Tabular {
 			if num(st["total"]) > 0 {
 				row[1] = bytesCell(v)
 			}
+		default:
+			switch v.(type) {
+			case nil, map[string]any, []any:
+				row[1] = ""
+			}
 		}
 	}
 	if pct := percentCell(st["used"], st["total"]); pct != "" {

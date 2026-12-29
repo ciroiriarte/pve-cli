@@ -185,7 +185,7 @@ func TestClusterStatus(t *testing.T) {
 func TestClusterStatusSummaryStates(t *testing.T) {
 	node := `{"type":"node","name":"pve-01","nodeid":0,"ip":"10.0.0.1","online":1,"local":1}`
 	for _, c := range []struct{ name, data, want string }{
-		{"standalone", `[` + node + `]`, "standalone node (not clustered)\n"},
+		{"standalone", `[` + node + `]`, noClusterDetail + "\n"},
 		{"no quorum", `[{"type":"cluster","name":"lab","quorate":0},` + node + `]`, "cluster: lab   quorate: no   nodes: 1/1 online\n"},
 		{"not reported", `[{"type":"cluster","name":"lab"},` + node + `]`, "cluster: lab   quorate: unknown   nodes: 1/1 online\n"},
 	} {
@@ -309,5 +309,13 @@ func TestStorageListUsageAndNodeConflict(t *testing.T) {
 	srv := payloadServer(t, nil)
 	if _, err := runCLI(t, withCreds(srv, "storage", "list", "--usage", "--node", "pve-01")...); err == nil || !strings.Contains(err.Error(), "[node usage]") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestStorageStatusTableLeavesNestedValuesEmpty(t *testing.T) {
+	got := storageStatusTable(map[string]any{"content": map[string]any{"foo": "bar"}, "list": []any{"a"}, "nil": nil, "type": "dir"})
+	want := [][]string{{"content", ""}, {"list", ""}, {"nil", ""}, {"type", "dir"}}
+	if !reflect.DeepEqual(got.Rows, want) {
+		t.Fatalf("rows = %q, want %q", got.Rows, want)
 	}
 }

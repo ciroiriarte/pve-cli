@@ -16,6 +16,9 @@ surface may change between minor releases.
   nested data. `pc storage list --node` and `pc storage status` show readable
   sizes, a percentage and yes/no instead of raw bytes and 1/0. json/yaml is
   unchanged; scripts that read the old csv/value numbers should use it (#76).
+- **Fixed**: `pc cluster check` called any node without cluster information
+  "standalone". PVE replies the same way for a cluster member that started while
+  corosync was down, so the text now names both cases. The check still returns ok.
 
 ## [0.17.0] - 2026-12-29 — running tasks, guest locks and container console
 

@@ -92,7 +92,9 @@ func newClusterCheckCmd(a *app) *cobra.Command {
 		Use:   "check",
 		Short: "Run cluster health checks (quorum, storage, tasks, HA, Ceph, node pressure)",
 		Long: "Aggregate the cluster's health into one verdict. Checks:\n" +
-			"  quorum    cluster quorum and offline nodes (a standalone node is ok).\n" +
+			"  quorum    cluster quorum and offline nodes (a standalone node is ok, and\n" +
+			"            so is a member that started without corosync: PVE's reply is\n" +
+			"            the same for both).\n" +
 			"            PVE's API can intermittently still say \"quorate\" after quorum\n" +
 			"            was lost, so this may show warn or ok instead of crit (reported\n" +
 			"            for a two-node cluster with a QDevice on PVE 9.3.1,\n" +
@@ -490,8 +492,8 @@ func shortDuration(d time.Duration) string {
 
 func pct1(f float64) string { return fmt.Sprintf("%.1f%%", math.Floor(f*10)/10) }
 
-// checkQuorum grades /cluster/status. Without a "cluster" entry the node is
-// standalone (not clustered), which is a healthy state, not a failure.
+// checkQuorum grades /cluster/status. A reply without a "cluster" entry is ok,
+// because that is what a healthy standalone node sends (see noClusterDetail).
 func checkQuorum(rows []map[string]any) checkResult {
 	var cluster map[string]any
 	var offline []map[string]any
@@ -508,7 +510,7 @@ func checkQuorum(rows []map[string]any) checkResult {
 		}
 	}
 	if cluster == nil {
-		return checkResult{Status: checkOK, Detail: "standalone node (not clustered)"}
+		return checkResult{Status: checkOK, Detail: noClusterDetail}
 	}
 	quorate := num(cluster["quorate"]) == 1
 	r := checkResult{Status: checkOK}
