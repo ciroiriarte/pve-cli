@@ -79,8 +79,8 @@ type clusterCheckOpts struct {
 var nowFunc = time.Now
 
 func newClusterCmd(a *app) *cobra.Command {
-	cmd := &cobra.Command{Use: "cluster", Short: "Cluster-wide health"}
-	cmd.AddCommand(newClusterCheckCmd(a))
+	cmd := &cobra.Command{Use: "cluster", Short: "Cluster-wide status and health"}
+	cmd.AddCommand(newClusterStatusCmd(a), newClusterCheckCmd(a))
 	return cmd
 }
 

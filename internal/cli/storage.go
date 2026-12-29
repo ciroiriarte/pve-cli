@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,12 +23,8 @@ import (
 
 // rawListTabular GETs a list endpoint via Raw and projects the chosen columns.
 func rawListTabular(ctx context.Context, p provider.Provider, path string, q url.Values, cols []string) (output.Tabular, error) {
-	body, err := p.Raw(ctx, "GET", path, q)
+	rows, err := getRows(ctx, p, path, q)
 	if err != nil {
-		return output.Tabular{}, err
-	}
-	var rows []map[string]any
-	if err := protocol.DecodeData(body, &rows); err != nil {
 		return output.Tabular{}, err
 	}
 	t := output.Tabular{Columns: cols, Raw: rows}
@@ -54,44 +51,139 @@ func formatCell(v any) string {
 
 // rawObjectKV GETs a single-object endpoint via Raw and renders sorted key/value rows.
 func rawObjectKV(ctx context.Context, p provider.Provider, path string) (output.Tabular, error) {
-	body, err := p.Raw(ctx, "GET", path, nil)
+	o, err := getObject(ctx, p, path)
 	if err != nil {
 		return output.Tabular{}, err
 	}
-	var obj map[string]any
-	if err := protocol.DecodeData(body, &obj); err != nil {
-		return output.Tabular{}, err
+	return kvTable(o), nil
+}
+
+// getRows GETs a list endpoint and decodes its native rows.
+func getRows(ctx context.Context, p provider.Provider, path string, q url.Values) ([]map[string]any, error) {
+	body, err := p.Raw(ctx, "GET", path, q)
+	if err != nil {
+		return nil, err
 	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
+	var rows []map[string]any
+	err = protocol.DecodeData(body, &rows)
+	return rows, err
+}
+
+// getObject GETs a single-object endpoint and decodes the native object.
+func getObject(ctx context.Context, p provider.Provider, path string) (map[string]any, error) {
+	body, err := p.Raw(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	t := output.Tabular{Columns: []string{"key", "value"}, Raw: obj}
-	for _, k := range keys {
-		t.Rows = append(t.Rows, []string{k, formatCell(obj[k])})
+	var o map[string]any
+	err = protocol.DecodeData(body, &o)
+	return o, err
+}
+
+// nodeStorageTable shows one node's storages. PVE reports zero sizes for a
+// storage that isn't active; those cells stay empty.
+func nodeStorageTable(rows []map[string]any) output.Tabular {
+	t := output.Tabular{Columns: []string{"storage", "type", "content", "active", "used", "avail", "total", "percent"}, Raw: rows}
+	for _, r := range rows {
+		used, avail, total := "", "", ""
+		if num(r["total"]) > 0 {
+			used, avail, total = bytesCell(r["used"]), bytesCell(r["avail"]), bytesCell(r["total"])
+		}
+		t.Rows = append(t.Rows, []string{str(r["storage"]), str(r["type"]), str(r["content"]), yesNo(r["active"]),
+			used, avail, total, percentCell(r["used"], r["total"])})
 	}
-	return t, nil
+	return t
+}
+
+// storageUsageTable shows /cluster/resources?type=storage. A shared storage
+// gets one row, plus one for each node where it isn't available.
+func storageUsageTable(rows []map[string]any) output.Tabular {
+	t := output.Tabular{Columns: []string{"storage", "node", "type", "status", "used", "total", "percent"}, Raw: rows}
+	sorted := slices.Clone(rows) // Raw keeps PVE's order
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if a, b := str(sorted[i]["storage"]), str(sorted[j]["storage"]); a != b {
+			return a < b
+		}
+		return str(sorted[i]["node"]) < str(sorted[j]["node"])
+	})
+	shared := map[string]int{} // storage → its row
+	for _, r := range sorted {
+		name, node := str(r["storage"]), str(r["node"])
+		used, total := "", ""
+		if num(r["maxdisk"]) > 0 {
+			used, total = bytesCell(r["disk"]), bytesCell(r["maxdisk"])
+		}
+		row := []string{name, node, str(r["plugintype"]), str(r["status"]), used, total, percentCell(r["disk"], r["maxdisk"])}
+		if num(r["shared"]) == 1 && str(r["status"]) == "available" {
+			row[1] = "(shared)"
+			if i, seen := shared[name]; seen {
+				if t.Rows[i][4] == "" { // that node reported no usage
+					t.Rows[i] = row
+				}
+				continue
+			}
+			shared[name] = len(t.Rows)
+		}
+		t.Rows = append(t.Rows, row)
+	}
+	return t
+}
+
+// storageStatusTable is kvTable with readable sizes, flags and a percentage.
+func storageStatusTable(st map[string]any) output.Tabular {
+	t := kvTable(st)
+	for _, row := range t.Rows {
+		switch v := st[row[0]]; row[0] {
+		case "active", "enabled", "shared":
+			row[1] = yesNo(v)
+		case "used", "avail", "total":
+			row[1] = ""
+			if num(st["total"]) > 0 {
+				row[1] = bytesCell(v)
+			}
+		}
+	}
+	if pct := percentCell(st["used"], st["total"]); pct != "" {
+		t.Rows = append(t.Rows, []string{"percent", pct})
+	}
+	return t
 }
 
 func newStorageCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "storage", Aliases: []string{"store"}, Short: "Inspect storage"}
 
 	var listNode string
+	var listUsage bool
 	list := &cobra.Command{
-		Use: "list", Short: "List storage (cluster-wide, or per-node with usage)", Args: cobra.NoArgs,
+		Use: "list", Short: "List storage (configuration, or usage with --usage/--node)", Args: cobra.NoArgs,
+		Long: "Lists the storage configuration. --usage shows how full each storage is across\n" +
+			"the cluster, and --node shows one node's storages with their usage.\n\n" +
+			"PVE reports a shared storage once per node. The --usage table shows it once,\n" +
+			"plus a row for each node where it isn't available; json/yaml has every row.",
+		Example: "  pc storage list\n" +
+			"  pc storage list --usage\n" +
+			"  pc storage list --node pve-01",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := a.Provider()
 			if err != nil {
 				return err
 			}
-			if listNode != "" {
-				t, err := rawListTabular(cmd.Context(), p, fmt.Sprintf("/nodes/%s/storage", listNode), nil,
-					[]string{"storage", "type", "content", "active", "used", "avail", "total"})
+			if listUsage {
+				if err := ensurePVE(p, "storage list --usage", ""); err != nil {
+					return err
+				}
+				rows, err := getRows(cmd.Context(), p, "/cluster/resources", url.Values{"type": {"storage"}})
 				if err != nil {
 					return err
 				}
-				return a.render(t)
+				return a.render(storageUsageTable(rows))
+			}
+			if listNode != "" {
+				rows, err := getRows(cmd.Context(), p, fmt.Sprintf("/nodes/%s/storage", listNode), nil)
+				if err != nil {
+					return err
+				}
+				return a.render(nodeStorageTable(rows))
 			}
 			t, err := rawListTabular(cmd.Context(), p, "/storage", nil, []string{"storage", "type", "content"})
 			if err != nil {
@@ -100,7 +192,9 @@ func newStorageCmd(a *app) *cobra.Command {
 			return a.render(t)
 		},
 	}
-	list.Flags().StringVar(&listNode, "node", "", "show per-node status incl. usage")
+	list.Flags().StringVar(&listNode, "node", "", "show one node's storages with usage")
+	list.Flags().BoolVar(&listUsage, "usage", false, "show usage across the cluster")
+	list.MarkFlagsMutuallyExclusive("node", "usage")
 
 	show := &cobra.Command{
 		Use: "show <id>", Short: "Show a storage definition", Args: cobra.ExactArgs(1),
@@ -182,7 +276,11 @@ func newStorageCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.renderGet(cmd, p, fmt.Sprintf("/nodes/%s/storage/%s/status", n, args[0]))
+			st, err := getObject(cmd.Context(), p, fmt.Sprintf("/nodes/%s/storage/%s/status", n, args[0]))
+			if err != nil {
+				return err
+			}
+			return a.render(storageStatusTable(st))
 		},
 	}
 	status.Flags().StringVar(&statusNode, "node", "", "node to query (optional; defaults to an online node)")

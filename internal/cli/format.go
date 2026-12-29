@@ -37,3 +37,54 @@ func humanUptime(secs int64) string {
 		return fmt.Sprintf("%dm", mins)
 	}
 }
+
+// The cell helpers below render decoded JSON values, leaving a missing or
+// unusable value empty instead of showing a misleading zero.
+
+// cell renders a scalar as is.
+func cell(v any) string {
+	if v == nil {
+		return ""
+	}
+	return formatCell(v)
+}
+
+// yesNo renders a PVE boolean, which arrives as 0/1, "0"/"1" or true/false.
+func yesNo(v any) string {
+	if b, ok := v.(bool); ok {
+		v = num(b)
+	}
+	switch f, ok := metric(v); {
+	case ok && f == 1:
+		return "yes"
+	case ok && f == 0:
+		return "no"
+	default:
+		return ""
+	}
+}
+
+// bytesCell renders a byte count.
+func bytesCell(v any) string {
+	f, ok := metric(v)
+	if !ok {
+		return ""
+	}
+	return humanBytes(int64(f))
+}
+
+// percentCell renders used/total, or nothing when total isn't positive.
+func percentCell(used, total any) string {
+	u, uok := metric(used)
+	t, tok := metric(total)
+	if !uok || !tok || t <= 0 {
+		return ""
+	}
+	return pct1(u / t * 100)
+}
+
+// obj returns a nested JSON object, or nil (safe to read) for anything else.
+func obj(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}

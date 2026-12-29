@@ -20,8 +20,12 @@ func newCephMgmtCmds(a *app) []*cobra.Command {
 	}
 
 	var hNode string
+	var activity bool
 	health := &cobra.Command{
 		Use: "health", Short: "Ceph cluster health/status (via a node)", Args: cobra.NoArgs,
+		Long: "Summarizes Ceph's health, active checks, monitors, OSDs, PGs and usage.\n" +
+			"--activity adds client I/O and recovery progress at the time of the call.\n" +
+			"json/yaml is Ceph's full status, with or without --activity.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := a.Provider()
 			if err != nil {
@@ -31,10 +35,15 @@ func newCephMgmtCmds(a *app) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.renderGet(cmd, p, "/nodes/"+n+"/ceph/status")
+			st, err := getObject(cmd.Context(), p, "/nodes/"+n+"/ceph/status")
+			if err != nil {
+				return err
+			}
+			return a.render(cephHealthTable(st, activity))
 		},
 	}
 	withNode(health, &hNode)
+	health.Flags().BoolVar(&activity, "activity", false, "add client I/O and recovery progress to the table")
 
 	osd := newCephOSDCmd(a)
 	pool := newCephPoolCmd(a)
