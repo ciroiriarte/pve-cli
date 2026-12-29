@@ -1,3 +1,9 @@
+pve-cli (0.16.2-1) unstable; urgency=medium
+
+  * Go 1.26.12 security update
+
+ -- Ciro Iriarte <ciro.iriarte+software@gmail.com>  Mon, 28 Dec 2026 00:00:00 +0000
+
 pve-cli (0.16.1-1) unstable; urgency=medium
 
   * node evacuate halt and capacity docs fixes
