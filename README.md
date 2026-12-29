@@ -129,6 +129,7 @@ pc guest   list show status | start stop shutdown reboot suspend resume console
 pc node    list show | service apt network subscription
 pc storage list show status | content list·upload·delete | prune-backups
 pc backup  create list | job list·show·create·delete
+pc cluster status check
 pc pool    list show create update delete
 pc ha      status | resource list·show·add·remove | groups
 pc firewall rules aliases ipset options groups macros      # scope: --node / --vmid

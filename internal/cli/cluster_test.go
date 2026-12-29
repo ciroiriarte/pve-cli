@@ -211,7 +211,7 @@ func TestClusterCheckStandaloneIsOK(t *testing.T) {
 	f["/cluster/status"] = `[{"type":"node","name":"bigiron","online":1,"local":1}]`
 	rep, code := runClusterCheck(t, f, "", "--check", "quorum")
 	q := checkByName(t, rep, "quorum")
-	if q.Status != checkOK || !strings.Contains(q.Detail, "standalone") || code != ExitOK {
+	if q.Status != checkOK || q.Detail != "no cluster reported: standalone node, or a member started without corosync" || code != ExitOK {
 		t.Fatalf("standalone: %+v exit %d", q, code)
 	}
 	if len(rep.Checks) != 1 {

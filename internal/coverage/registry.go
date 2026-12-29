@@ -19,7 +19,7 @@ func regGuest(cmd, method, suffix string) {
 func init() {
 	// meta / cluster-wide reads
 	reg("version", "GET", "/version")
-	reg("node/guest list", "GET", "/cluster/resources")
+	reg("node/guest list / storage list --usage", "GET", "/cluster/resources")
 	reg("node show", "GET", "/nodes")
 	reg("node show", "GET", "/nodes/{node}")
 
@@ -219,7 +219,7 @@ func init() {
 	reg("pool delete", "DELETE", "/pools/{poolid}")
 	// cluster health (also reads /cluster/resources, /nodes/{node}/tasks and
 	// /cluster/ha/status/current)
-	reg("cluster check", "GET", "/cluster/status")
+	reg("cluster check / cluster status", "GET", "/cluster/status")
 	reg("cluster check", "GET", "/cluster/ceph/status")
 	// HA
 	reg("ha status", "GET", "/cluster/ha/status/current")

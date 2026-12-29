@@ -6,6 +6,20 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Added**: `pc cluster status` shows quorum and each node's id, IP and online
+  state (PVE) (#75).
+- **Added**: `pc storage list --usage` shows how full each storage is across the
+  cluster, with a shared storage listed once in the table (#76).
+- **Added**: `pc ceph health --activity` adds client I/O and recovery progress to
+  the table (#76).
+- **Changed (table/csv/value)**: `pc ceph health` prints a summary instead of
+  nested data. `pc storage list --node` and `pc storage status` show readable
+  sizes, a percentage and yes/no instead of raw bytes and 1/0. json/yaml is
+  unchanged; scripts that read the old csv/value numbers should use it (#76).
+- **Fixed**: `pc cluster check` called any node without cluster information
+  "standalone". PVE replies the same way for a cluster member that started while
+  corosync was down, so the text now names both cases. The check still returns ok.
+
 ## [0.17.0] - 2026-12-29 — running tasks, guest locks and container console
 
 - **Changed (json/yaml)**: `pc task list` on PVE and PDM now reports `status` as

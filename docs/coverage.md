@@ -47,7 +47,7 @@ either wrapped by a **curated** `pc` command or reachable only via the
 | `DELETE /cluster/ha/resources/{sid}` | ha resource remove |
 | `GET /cluster/ha/resources/{sid}` | ha resource show |
 | `GET /cluster/ha/status/current` | ha status |
-| `GET /cluster/resources` | node/guest list |
+| `GET /cluster/resources` | node/guest list / storage list --usage |
 | `PUT /cluster/sdn` | sdn apply |
 | `GET /cluster/sdn/controllers` | sdn controller list |
 | `POST /cluster/sdn/controllers` | sdn controller create |
@@ -66,7 +66,7 @@ either wrapped by a **curated** `pc` command or reachable only via the
 | `POST /cluster/sdn/zones` | sdn zone create |
 | `DELETE /cluster/sdn/zones/{zone}` | sdn zone delete |
 | `GET /cluster/sdn/zones/{zone}` | sdn zone show |
-| `GET /cluster/status` | cluster check |
+| `GET /cluster/status` | cluster check / cluster status |
 | `GET /nodes` | node show |
 | `GET /nodes/{node}` | node show |
 | `GET /nodes/{node}/apt/update` | node apt updates |

@@ -23,6 +23,7 @@ pc --provider pdm remote list         # talk to PDM instead of a cluster
 ## Cluster health
 
 ```bash
+pc cluster status                     # quorum and node membership (no verdict: exit 0 even without quorum)
 pc cluster check                      # quorum, storage, failed tasks, HA, Ceph, node CPU/mem
 pc cluster check -o json | jq '.checks[] | select(.status != "ok")'
 pc cluster check --storage-warn 85 --storage-crit 95 --since 6h
@@ -45,7 +46,8 @@ failure errors the current and all remaining checks without further requests,
 so a hung API costs one read's retries, not one per check.
 
 PVE's API can intermittently still say "quorate" after quorum was lost, so the
-`quorum` check may show `warn` or `ok` instead of `crit`
+`quorum` check may show `warn` or `ok` instead of `crit`, and `pc cluster status`
+may show `quorate: yes`
 ([Proxmox bug 8412](https://bugzilla.proxmox.com/show_bug.cgi?id=8412), reported
 for a two-node cluster with a QDevice on PVE 9.3.1). Confirm with `pvecm status`
 on a node.
@@ -145,6 +147,8 @@ pc backup job create --storage backup-nfs --vmid 100,101 --mode snapshot
 
 ```bash
 pc storage list ; pc storage status local           # --node optional (defaults to an online node)
+pc storage list --usage                             # how full each storage is, across the cluster
+pc storage list --node pve-01                       # one node's storages with usage
 pc storage content list local --node pve-01 --type iso
 pc storage content upload local /isos/debian-13.iso        # ISO/template upload (content auto-detected)
 pc storage content upload local tmpl.tar.zst --content vztmpl --checksum <sha256> --checksum-algorithm sha256
@@ -179,6 +183,7 @@ pc sdn apply                                          # commit pending SDN confi
 
 ```bash
 pc ceph health                       # cluster-wide reads: --node optional (auto-picks a node)
+pc ceph health --activity            # plus client I/O and recovery progress
 pc ceph osd list ; pc ceph osd out 12 --node pve-01   # writes need --node + confirm (--yes to skip)
 pc ceph pool list
 pc ceph service restart --node pve-01 --service mon.pve-01
