@@ -185,7 +185,7 @@ func TestClusterStatus(t *testing.T) {
 func TestClusterStatusSummaryStates(t *testing.T) {
 	node := `{"type":"node","name":"pve-01","nodeid":0,"ip":"10.0.0.1","online":1,"local":1}`
 	for _, c := range []struct{ name, data, want string }{
-		{"standalone", `[` + node + `]`, noClusterDetail + "\n"},
+		{"standalone", `[` + node + `]`, "no cluster reported: standalone node, or a member started without corosync\n"},
 		{"no quorum", `[{"type":"cluster","name":"lab","quorate":0},` + node + `]`, "cluster: lab   quorate: no   nodes: 1/1 online\n"},
 		{"not reported", `[{"type":"cluster","name":"lab"},` + node + `]`, "cluster: lab   quorate: unknown   nodes: 1/1 online\n"},
 	} {

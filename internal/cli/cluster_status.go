@@ -12,7 +12,7 @@ import (
 // noClusterDetail describes a /cluster/status reply without a "cluster" entry.
 // PVE sends the same reply for a standalone node and for a cluster member whose
 // pmxcfs started while corosync was down, so it must not claim either.
-const noClusterDetail = "no cluster reported: standalone node, or corosync isn't running"
+const noClusterDetail = "no cluster reported: standalone node, or a member started without corosync"
 
 func newClusterStatusCmd(a *app) *cobra.Command {
 	return &cobra.Command{
