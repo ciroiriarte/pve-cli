@@ -11,7 +11,8 @@ import (
 // sortRows orders rows by the column named in spec (NAME[:asc|desc]).
 //
 // Cells are already formatted, so numbers, sizes, percentages and durations are
-// parsed back into quantities. Those sort before text, and empty cells ("" or
+// parsed back into quantities. Those sort before text (after it with :desc),
+// and empty cells ("" or
 // "-") come last in either direction. Ties keep their original order.
 func sortRows(t *Tabular, spec string) {
 	name, desc := spec, false
@@ -69,8 +70,9 @@ func (k sortKey) compare(o sortKey) int {
 }
 
 var (
-	// A plain number, a percentage, or a size: 42, 9.0%, 512B, 1.5GiB, 32G.
-	numberRE = regexp.MustCompile(`^(-?\d+(?:\.\d+)?)(%|B|([KMGTPE])(?:iB)?)?$`)
+	// A plain number, a percentage (also "9% of 8", as in node CPU), or a size:
+	// 42, 9.0%, 512B, 1.5GiB, 32G.
+	numberRE = regexp.MustCompile(`^(-?\d+(?:\.\d+)?)(%(?: of \d+)?|B|([KMGTPE])(?:iB)?)?$`)
 	// A compact duration, as in uptimes and snapshot ages: 3d4h, 2h5m, 45s.
 	durationRE = regexp.MustCompile(`^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$`)
 )

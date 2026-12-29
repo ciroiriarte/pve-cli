@@ -40,6 +40,15 @@ func TestSortByValue(t *testing.T) {
 	}
 }
 
+func TestSortNodeCPU(t *testing.T) {
+	tab := Tabular{Columns: []string{"cpu"}, Rows: [][]string{{"80% of 8"}, {"-"}, {"9% of 16"}, {"100% of 4"}}}
+	sortRows(&tab, "cpu:desc")
+	want := [][]string{{"100% of 4"}, {"80% of 8"}, {"9% of 16"}, {"-"}}
+	if !slices.EqualFunc(tab.Rows, want, slices.Equal[[]string]) {
+		t.Errorf("got %q, want %q", tab.Rows, want)
+	}
+}
+
 func TestSortKeepsOrderOfTies(t *testing.T) {
 	for _, spec := range []string{"n:asc", "n:desc"} {
 		tab := Tabular{Columns: []string{"n", "id"}, Rows: [][]string{{"1", "a"}, {"1", "b"}, {"1", "c"}}}

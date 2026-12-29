@@ -20,8 +20,8 @@ surface may change between minor releases.
   "standalone". PVE replies the same way for a cluster member that started while
   corosync was down, so the text now names both cases. The check still returns ok.
 - **Fixed**: `--sort` compared numbers, sizes, percentages and durations as text,
-  so 9.0% sorted above 80.0%. It now sorts them by value, before any text, and
-  puts empty cells last in both directions.
+  so 9.0% sorted above 80.0%. It now sorts them by value, and puts
+  empty cells last in both directions.
 
 ## [0.17.0] - 2026-12-29 — running tasks, guest locks and container console
 
