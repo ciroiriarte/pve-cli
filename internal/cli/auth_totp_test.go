@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 
@@ -25,8 +26,16 @@ const (
 // accepts the full (TFA-confirmed) ticket.
 type totpServer struct {
 	*httptest.Server
-	mu     sync.Mutex
-	logins []string // "password" | "challenge" | "renew"
+	mu      sync.Mutex
+	logins  []string // "password" | "challenge" | "renew"
+	headers []string
+	seen    []http.Header
+}
+
+// recordHeaders snapshots the request headers; the caller must hold ts.mu.
+func (ts *totpServer) recordHeaders(r *http.Request) {
+	ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
+	ts.seen = append(ts.seen, r.Header.Clone())
 }
 
 func newTOTPServer(t *testing.T) *totpServer {
@@ -38,6 +47,7 @@ func newTOTPServer(t *testing.T) *totpServer {
 		f := r.PostForm
 		ts.mu.Lock()
 		defer ts.mu.Unlock()
+		ts.recordHeaders(r)
 		full := `{"data":{"username":"ops@pve","ticket":"` + totpTicket + `","CSRFPreventionToken":"c"}}`
 		switch {
 		case f.Get("username") != totpUser:
@@ -60,6 +70,9 @@ func newTOTPServer(t *testing.T) *totpServer {
 		}
 	})
 	mux.HandleFunc("/api2/json/version", func(w http.ResponseWriter, r *http.Request) {
+		ts.mu.Lock()
+		ts.recordHeaders(r)
+		ts.mu.Unlock()
 		if c, err := r.Cookie("PVEAuthCookie"); err != nil || c.Value != totpTicket {
 			http.Error(w, "authentication failure", http.StatusUnauthorized)
 			return
@@ -142,6 +155,262 @@ func TestAuthLoginOTPFlagCachesTicket(t *testing.T) {
 	}
 	if !strings.Contains(out, "tfa:        cached two-factor ticket") {
 		t.Errorf("test-auth should report the cached TFA ticket:\n%s", out)
+	}
+}
+
+func TestTicketLoginAndRuntimeCarryCustomHeaders(t *testing.T) {
+	totpEnv(t)
+	noTTY(t)
+	t.Setenv("PVE_CLI_HEADERS", "\nX-Login-Route: proxy-front\n")
+	ts := newTOTPServer(t)
+	if _, err := runCLI(t, totpLogin(ts, "--otp", totpCode)...); err != nil {
+		t.Fatalf("auth login: %v", err)
+	}
+	if _, err := runCLI(t, "config", "test-auth"); err != nil {
+		t.Fatalf("config test-auth: %v", err)
+	}
+
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if len(ts.headers) < 3 {
+		t.Fatalf("saw %d requests with custom header; want two ticket-login requests and a runtime API request: %v", len(ts.headers), ts.headers)
+	}
+	for i, got := range ts.headers {
+		if got != "proxy-front" {
+			t.Errorf("request %d custom header = %q, want proxy-front", i+1, got)
+		}
+	}
+}
+
+func TestAuthLoginChangedServerClearsSavedHeadersAndRefs(t *testing.T) {
+	totpEnv(t)
+	noTTY(t)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	t.Setenv("PC_TEST_OLD_HEADER", "old-header-secret")
+	ts := newTOTPServer(t)
+	path := config.DefaultPath()
+	if err := config.Save(path, &config.File{
+		CurrentContext: "tfa",
+		Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
+		Profiles: map[string]config.Profile{
+			"tfa": {
+				Provider:   "pve",
+				Server:     "https://old.example:8006",
+				Auth:       config.AuthConfig{Type: "ticket", User: totpUser},
+				Headers:    config.Headers{"X-Login-Route": "old-server-only"},
+				HeaderRefs: config.HeaderRefs{"CF-Access-Client-Secret": "env:PC_TEST_OLD_HEADER"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = runCLI(t, totpLogin(ts, "--otp", totpCode, "--fingerprint", "sha256:"+strings.Repeat("ab", 32))...)
+	})
+	if err != nil {
+		t.Fatalf("auth login with changed server: %v", err)
+	}
+	for _, want := range []string{"saved headers", "were removed", "pc config header set"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr warning %q does not contain %q", stderr, want)
+		}
+	}
+	if strings.Contains(stderr, "were not sent") {
+		t.Errorf("changed-server header warning should say removed, not 'were not sent': %q", stderr)
+	}
+	ts.mu.Lock()
+	if len(ts.seen) == 0 {
+		ts.mu.Unlock()
+		t.Fatal("ticket verification did not reach the test server")
+	}
+	for i, h := range ts.seen {
+		if got := h.Get("X-Login-Route"); got != "" {
+			t.Errorf("ticket request %d carried old-server header %q", i+1, got)
+		}
+		if got := h.Get("CF-Access-Client-Secret"); got != "" {
+			t.Errorf("ticket request %d carried old-server reference header %q", i+1, got)
+		}
+		for name, values := range h {
+			for _, value := range values {
+				if strings.Contains(value, "old-header-secret") {
+					t.Errorf("ticket request %d leaked old reference value in %s", i+1, name)
+				}
+			}
+		}
+	}
+	ts.mu.Unlock()
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Profiles["tfa"].Headers) != 0 || len(f.Profiles["tfa"].HeaderRefs) != 0 {
+		t.Errorf("old-server headers/refs were persisted on new profile: headers=%#v refs=%#v", f.Profiles["tfa"].Headers, f.Profiles["tfa"].HeaderRefs)
+	}
+}
+
+// A portless hostname reaches a different port on PVE/PDM (443) than on PBS
+// (8007). Switching providers in either direction therefore changes the
+// endpoint and must clear saved headers and header references.
+func TestAuthLoginProviderSwitchClearsSavedHeadersBothDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name, existingProvider, loginProvider string
+	}{
+		{"pbs to pve", "pbs", "pve"},
+		{"pve to pbs", "pve", "pbs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			totpEnv(t)
+			noTTY(t)
+			t.Setenv("PVE_CLI_HEADERS", "")
+			t.Setenv("PC_TEST_OLD_HEADER", "old-header-secret")
+			existing := config.Profile{
+				Provider:   tc.existingProvider,
+				Server:     "https://portless.example",
+				Auth:       config.AuthConfig{Type: "token", TokenID: "u@pve!c"},
+				Headers:    config.Headers{"X-Login-Route": "old-server-only"},
+				HeaderRefs: config.HeaderRefs{"CF-Access-Client-Id": "env:PC_TEST_OLD_HEADER"},
+			}
+			path := config.DefaultPath()
+			if err := config.Save(path, &config.File{
+				CurrentContext: "tfa",
+				Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
+				Profiles:       map[string]config.Profile{"tfa": existing},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			verifyHeaders, err := loginVerifyHeaders(existing, tc.loginProvider, existing.Server, "tfa", nil)
+			if err != nil {
+				t.Fatalf("resolve login verify headers: %v", err)
+			}
+			if len(verifyHeaders) != 0 {
+				t.Errorf("provider-switch verify step would send saved headers: %#v", verifyHeaders)
+			}
+
+			stderr := captureStderr(t, func() {
+				_, err = runCLI(t, "auth", "login", "https://portless.example",
+					"--provider", tc.loginProvider,
+					"--user", totpUser, "--password-ref", "env:PC_TEST_TOTP_PW",
+					"--profile", "tfa", "--fingerprint", "sha256:AB")
+			})
+			if err != nil {
+				t.Fatalf("auth login with provider switch: %v", err)
+			}
+			for _, want := range []string{"saved headers", "were removed", "pc config header set"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr warning %q does not contain %q", stderr, want)
+				}
+			}
+			if strings.Contains(stderr, "were not sent") {
+				t.Errorf("provider-switch header warning should say removed, not 'were not sent': %q", stderr)
+			}
+			f, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := f.Profiles["tfa"]
+			if len(p.Headers) != 0 || len(p.HeaderRefs) != 0 {
+				t.Errorf("headers/refs survived endpoint-changing provider switch: headers=%#v refs=%#v", p.Headers, p.HeaderRefs)
+			}
+			if p.Provider != tc.loginProvider {
+				t.Errorf("provider = %q, want %q", p.Provider, tc.loginProvider)
+			}
+		})
+	}
+}
+
+func TestAuthLoginReloadsHeadersBeforeSaving(t *testing.T) {
+	totpEnv(t)
+	noTTY(t)
+	t.Setenv("PVE_CLI_HEADERS", "")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	requests := 0
+	var gotHeader string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api2/json/access/ticket", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		request := requests
+		gotHeader = r.Header.Get("X-Login-Route")
+		mu.Unlock()
+		if request == 1 {
+			close(entered)
+			<-release
+			_, _ = w.Write([]byte(`{"data":{"username":"ops@pve","ticket":"PVE:!tfa!challenge:6560A2B1::s","NeedTFA":1}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"username":"ops@pve","ticket":"PVE:ops@pve:6560A2B1::full","CSRFPreventionToken":"c"}}`))
+	})
+	ts := httptest.NewServer(mux)
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		releaseHandler()
+		ts.Close()
+	})
+	path := config.DefaultPath()
+	if err := config.Save(path, &config.File{
+		CurrentContext: "tfa",
+		Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
+		Profiles: map[string]config.Profile{
+			"tfa": {
+				Provider: "pve", Server: ts.URL,
+				Auth:    config.AuthConfig{Type: "ticket", User: totpUser},
+				Headers: config.Headers{"X-Login-Route": "remove-me"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type loginResult struct {
+		err    error
+		stderr string
+	}
+	done := make(chan loginResult, 1)
+	go func() {
+		var loginErr error
+		stderr := captureStderr(t, func() {
+			_, loginErr = runCLI(t, "auth", "login", ts.URL, "--user", totpUser,
+				"--password-ref", "env:PC_TEST_TOTP_PW", "--profile", "tfa", "--otp", totpCode,
+				"--fingerprint", "sha256:"+strings.Repeat("ab", 32))
+		})
+		done <- loginResult{err: loginErr, stderr: stderr}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ticket verification did not reach the server")
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := f.Profiles["tfa"]
+	delete(profile.Headers, "X-Login-Route")
+	f.Profiles["tfa"] = profile
+	if err := config.Save(path, f); err != nil {
+		t.Fatal(err)
+	}
+	releaseHandler()
+	result := <-done
+	if result.err != nil {
+		t.Fatalf("auth login: %v (stderr %q)", result.err, result.stderr)
+	}
+	mu.Lock()
+	verifiedHeader := gotHeader
+	mu.Unlock()
+	if verifiedHeader != "remove-me" {
+		t.Errorf("verification request header = %q, want snapshot value remove-me", verifiedHeader)
+	}
+	f, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := f.Profiles["tfa"].Headers["X-Login-Route"]; exists {
+		t.Errorf("auth login restored a header removed during verification: %#v", f.Profiles["tfa"].Headers)
 	}
 }
 

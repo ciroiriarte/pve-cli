@@ -3,11 +3,13 @@ package cli
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,12 +20,17 @@ import (
 
 	"github.com/ciroiriarte/pve-cli/internal/auth"
 	"github.com/ciroiriarte/pve-cli/internal/config"
+	"github.com/ciroiriarte/pve-cli/internal/output"
 	"github.com/ciroiriarte/pve-cli/internal/protocol"
 	"github.com/ciroiriarte/pve-cli/internal/provider"
 	"github.com/ciroiriarte/pve-cli/internal/transport"
 )
 
 const keyringService = provider.KeyringService
+
+// saveConfigFile is config.Save, overridable in tests so a persistence
+// failure can be simulated after a keyring update has been staged.
+var saveConfigFile = config.Save
 
 // otpPrompter returns the interactive two-factor prompt for user, or nil when
 // stdin is not a terminal (a TFA challenge then fails with a clear error).
@@ -46,6 +53,7 @@ func newConfigCmd(a *app) *cobra.Command {
 		newConfigPathCmd(),
 		newConfigGetCmd(),
 		newConfigSetCmd(),
+		newConfigHeaderCmd(a),
 		newConfigInitCmd(),
 		newConfigTestAuthCmd(a),
 	)
@@ -77,8 +85,15 @@ func newConfigViewCmd() *cobra.Command {
 			for name, p := range f.Profiles {
 				if p.Auth.Secret != "" {
 					p.Auth.Secret = "***redacted***"
-					f.Profiles[name] = p
 				}
+				if len(p.Headers) > 0 {
+					redacted := make(config.Headers, len(p.Headers))
+					for headerName := range p.Headers {
+						redacted[headerName] = "***redacted***"
+					}
+					p.Headers = redacted
+				}
+				f.Profiles[name] = p
 			}
 			b, err := yaml.Marshal(f)
 			if err != nil {
@@ -88,6 +103,339 @@ func newConfigViewCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newConfigHeaderCmd(a *app) *cobra.Command {
+	cmd := &cobra.Command{Use: "header", Short: "Manage custom HTTP headers on the selected profile"}
+	cmd.AddCommand(
+		newConfigHeaderListCmd(a),
+		newConfigHeaderSetCmd(a),
+		newConfigHeaderDeleteCmd(a),
+	)
+	return cmd
+}
+
+// configHeaderEntry is one persisted header in config header list output.
+// Value holds a literal value and Ref holds a header_refs reference; both are
+// omitted unless --show-values is passed.
+type configHeaderEntry struct {
+	Name  string `json:"name" yaml:"name"`
+	Value string `json:"value,omitempty" yaml:"value,omitempty"`
+	Ref   string `json:"ref,omitempty" yaml:"ref,omitempty"`
+	raw   string
+}
+
+func newConfigHeaderListCmd(a *app) *cobra.Command {
+	var showValues bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List header names on the selected profile",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			_, _, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			entries := make([]configHeaderEntry, 0, len(profile.Headers)+len(profile.HeaderRefs))
+			for raw, value := range profile.Headers {
+				entries = append(entries, configHeaderEntry{
+					Name: displayHeaderName(raw, value, false), Value: value, raw: raw,
+				})
+			}
+			for raw, ref := range profile.HeaderRefs {
+				entries = append(entries, configHeaderEntry{
+					Name: displayHeaderName(raw, "", true), Ref: ref, raw: raw,
+				})
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				if entries[i].Name != entries[j].Name {
+					return entries[i].Name < entries[j].Name
+				}
+				if entries[i].raw != entries[j].raw {
+					return entries[i].raw < entries[j].raw
+				}
+				return entries[i].Ref+entries[i].Value < entries[j].Ref+entries[j].Value
+			})
+			opts, err := a.outputOptions()
+			if err != nil {
+				return err
+			}
+			switch opts.Format {
+			case output.Table:
+				for _, entry := range entries {
+					if !showValues {
+						fmt.Fprintln(os.Stdout, entry.Name)
+						continue
+					}
+					if entry.Ref != "" {
+						fmt.Fprintf(os.Stdout, "%s (ref): %s\n", entry.Name, entry.Ref)
+					} else {
+						fmt.Fprintf(os.Stdout, "%s: %s\n", entry.Name, entry.Value)
+					}
+				}
+				return nil
+			case output.JSON, output.YAML:
+				if !showValues {
+					for i := range entries {
+						entries[i].Value = ""
+						entries[i].Ref = ""
+					}
+				}
+				return output.Render(os.Stdout, output.Tabular{Raw: entries}, opts)
+			default:
+				return fmt.Errorf("config header list supports table, json, or yaml output, not %q", string(opts.Format))
+			}
+		},
+	}
+	cmd.Flags().BoolVar(&showValues, "show-values", false, "include persisted header values or references in the output")
+	return cmd
+}
+
+// displayHeaderName returns the canonical spelling for a valid header name and
+// the raw spelling for malformed/reserved legacy entries, which list tolerates.
+func displayHeaderName(raw, value string, isRef bool) string {
+	if isRef {
+		if _, _, err := config.ValidateHeader(raw, "", ""); err != nil {
+			return raw
+		}
+	} else if _, _, err := config.ValidateHeader(raw, value, ""); err != nil {
+		return raw
+	}
+	canonical, err := config.CanonicalHeaderName(raw, "")
+	if err != nil {
+		return raw
+	}
+	return canonical
+}
+
+func newConfigHeaderSetCmd(a *app) *cobra.Command {
+	var ref string
+	cmd := &cobra.Command{
+		Use:   "set <name> [value]",
+		Short: "Set a custom header on the selected profile",
+		Long: "Set a literal header with `set 'Name: value'` (or `set <name> <value>`), or save\n" +
+			"a reference in profile header_refs with `--ref env:NAME|keyring://service/key`.\n\n" +
+			"Omit the value for a bare header name to read the value from stdin (or prompt\n" +
+			"without echo on a terminal) and store it in the OS keyring; only the keyring\n" +
+			"reference is written to the config file.\n\n" +
+			"Literal values are stored in the config file in plaintext; sensitive-looking\n" +
+			"names warn on stderr.",
+		Example: "  pc config header set 'X-Proxy-Project: operations'\n" +
+			"  pc config header set CF-Access-Client-Id --ref env:CF_ACCESS_CLIENT_ID\n" +
+			"  pc config header set CF-Access-Client-Secret --ref keyring://pve-cli/cf-access-secret\n" +
+			"  pc config header set CF-Access-Client-Secret   # prompt/stdin -> OS keyring\n" +
+			"  printf '%s\\n' \"$SECRET\" | pc config header set CF-Access-Client-Secret\n" +
+			"  printf '%s\\n' \"$SECRET\" | pc config header set CF-Access-Client-Secret -",
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			f, profileName, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			headers, refs, err := config.NormalizeHeaderSources(profile.Headers, profile.HeaderRefs, profileName)
+			if err != nil {
+				return err
+			}
+			if ref != "" {
+				if len(args) != 1 {
+					return fmt.Errorf("--ref takes only a header name; pass either --ref or a literal value, not both")
+				}
+				name, err := config.ValidateHeaderReference(args[0], ref, "pc config header set")
+				if err != nil {
+					return err
+				}
+				oldRef := refs[name]
+				delete(headers, name)
+				refs[name] = ref
+				if err := saveProfileHeaderMaps(f, profileName, profile, headers, refs); err != nil {
+					return err
+				}
+				warnRetainedKeyringRef(profileName, name, oldRef, ref)
+				return nil
+			}
+			// A value from stdin is stored in the OS keyring instead of the
+			// file: either `set <name>` (prompt on a terminal, read stdin on a
+			// pipe) or `set <name> -` explicitly.
+			readSecret := len(args) == 1 && !strings.Contains(args[0], ":") || len(args) == 2 && args[1] == "-"
+			if !readSecret {
+				var name, value string
+				if len(args) == 2 {
+					name, value = args[0], args[1]
+				} else {
+					name, value, err = config.ParseHeaderLine(args[0], "pc config header set")
+					if err != nil {
+						return err
+					}
+				}
+				canonical, validated, err := config.ValidateHeader(name, value, "pc config header set")
+				if err != nil {
+					return err
+				}
+				oldRef := refs[canonical]
+				delete(refs, canonical)
+				headers[canonical] = validated
+				if config.SensitiveHeaderName(canonical) {
+					fmt.Fprintf(stderrWriter(), "[pc] warning: plaintext sensitive header %q is stored in the config file and was passed on the command line (visible in shell history and the process table); use `pc config header set %s --ref env:NAME|keyring://service/key` or omit the value to store it in the OS keyring\n", canonical, canonical)
+				}
+				if err := saveProfileHeaderMaps(f, profileName, profile, headers, refs); err != nil {
+					return err
+				}
+				warnRetainedKeyringRef(profileName, canonical, oldRef, "")
+				return nil
+			}
+			canonical, _, err := config.ValidateHeader(args[0], "", "pc config header set")
+			if err != nil {
+				return err
+			}
+			value, err := promptSecret(fmt.Sprintf("Header value for %s: ", canonical))
+			if errors.Is(err, io.EOF) {
+				return config.Errorf("header %q: no value on stdin; pass a literal value, use --ref env:NAME|keyring://service/key, or omit the value on a terminal to prompt", canonical)
+			}
+			if err != nil {
+				return fmt.Errorf("read header %q value from stdin: %w", canonical, err)
+			}
+			if value == "" {
+				return config.Errorf("header %q value is empty; pass a literal value, use --ref, or provide a non-empty secret", canonical)
+			}
+			_, validated, err := config.ValidateHeader(canonical, value, "pc config header set")
+			if err != nil {
+				return err
+			}
+			key := headerKeyringKey(profileName, canonical)
+			if err := keyring.Set(keyringService, key, validated); err != nil {
+				return fmt.Errorf("store header %q in the OS keyring: %w", canonical, err)
+			}
+			oldRef := refs[canonical]
+			delete(headers, canonical)
+			newRef := fmt.Sprintf("keyring://%s/%s", keyringService, key)
+			refs[canonical] = newRef
+			if err := saveProfileHeaderMaps(f, profileName, profile, headers, refs); err != nil {
+				if delErr := keyring.Delete(keyringService, key); delErr != nil {
+					return fmt.Errorf("%w (failed to remove unused keyring entry %q: %v)", err, key, delErr)
+				}
+				return err
+			}
+			warnRetainedKeyringRef(profileName, canonical, oldRef, newRef)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&ref, "ref", "", "save a reference instead of a literal value: env:NAME or keyring://service/key")
+	return cmd
+}
+
+func newConfigHeaderDeleteCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:     "delete <name>",
+		Aliases: []string{"remove"},
+		Short:   "Delete a custom header (prompts; idempotent if absent)",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			f, profileName, profile, err := selectedHeaderProfile(a)
+			if err != nil {
+				return err
+			}
+			headerKeys := matchingHeaderKeys(profile.Headers, args[0], profileName)
+			refKeys := matchingHeaderKeys(profile.HeaderRefs, args[0], profileName)
+			if len(headerKeys) == 0 && len(refKeys) == 0 {
+				return nil
+			}
+			if err := confirm(a, fmt.Sprintf("delete header %q from profile %q?", args[0], profileName)); err != nil {
+				return err
+			}
+			oldKeyringRef := ""
+			for _, key := range refKeys {
+				if strings.HasPrefix(profile.HeaderRefs[key], "keyring://") {
+					oldKeyringRef = profile.HeaderRefs[key]
+				}
+				delete(profile.HeaderRefs, key)
+			}
+			for _, key := range headerKeys {
+				delete(profile.Headers, key)
+			}
+			if len(profile.Headers) == 0 {
+				profile.Headers = nil
+			}
+			if len(profile.HeaderRefs) == 0 {
+				profile.HeaderRefs = nil
+			}
+			f.Profiles[profileName] = profile
+			if err := saveConfigFile(config.DefaultPath(), f); err != nil {
+				return err
+			}
+			warnRetainedKeyringRef(profileName, args[0], oldKeyringRef, "")
+			return nil
+		},
+	}
+}
+
+func matchingHeaderKeys[V any](headers map[string]V, removeName, profileName string) []string {
+	canonical, canonicalErr := config.CanonicalHeaderName(removeName, "pc config header delete")
+	var keys []string
+	for existing := range headers {
+		if strings.EqualFold(existing, removeName) {
+			keys = append(keys, existing)
+			continue
+		}
+		if canonicalErr != nil {
+			continue
+		}
+		existingCanonical, err := config.CanonicalHeaderName(existing, fmt.Sprintf("profile %q headers", profileName))
+		if err == nil && existingCanonical == canonical {
+			keys = append(keys, existing)
+		}
+	}
+	return keys
+}
+
+func saveProfileHeaderMaps(f *config.File, profileName string, profile config.Profile, headers config.Headers, refs config.HeaderRefs) error {
+	if len(headers) == 0 {
+		headers = nil
+	}
+	if len(refs) == 0 {
+		refs = nil
+	}
+	profile.Headers = headers
+	profile.HeaderRefs = refs
+	f.Profiles[profileName] = profile
+	return saveConfigFile(config.DefaultPath(), f)
+}
+
+// headerKeyringKey returns a fresh key for every generated keyring entry.
+// The random suffix isolates entries across PVE_CLI_CONFIG files and endpoint
+// changes, so updating one configuration never overwrites a secret still
+// referenced by another.
+func headerKeyringKey(profile, canonicalHeader string) string {
+	return fmt.Sprintf("header:%s:%s:%s", profile, canonicalHeader, rand.Text())
+}
+
+// warnRetainedKeyringRef notes that replacing or deleting a keyring-backed
+// header does not remove its old OS keyring entry: another config or a manual
+// reference could still use it.
+func warnRetainedKeyringRef(profileName, headerName, oldRef, newRef string) {
+	if !strings.HasPrefix(oldRef, "keyring://") || oldRef == newRef {
+		return
+	}
+	fmt.Fprintf(stderrWriter(), "[pc] note: the previous OS keyring entry for header %q in profile %q was not deleted; remove it manually if it is no longer needed\n", headerName, profileName)
+}
+
+func selectedHeaderProfile(a *app) (*config.File, string, config.Profile, error) {
+	path := config.DefaultPath()
+	f, err := config.Load(path)
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	name, err := config.SelectedProfileName(f, a.overrides())
+	if err != nil {
+		return nil, "", config.Profile{}, err
+	}
+	if name == "" {
+		return nil, "", config.Profile{}, fmt.Errorf("no profile selected; use --profile/--context or set PVE_CLI_PROFILE/PVE_CLI_CONTEXT/current_context")
+	}
+	profile, ok := f.Profiles[name]
+	if !ok {
+		return nil, "", config.Profile{}, fmt.Errorf("profile %q not found in config", name)
+	}
+	return f, name, profile, nil
 }
 
 func newConfigGetCmd() *cobra.Command {
@@ -114,7 +462,15 @@ func newConfigSetCmd() *cobra.Command {
 		Example: "  pc config set current_context home\n  pc config set profiles.home.server https://pve1:8006",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return config.SetValue(config.DefaultPath(), args[0], args[1])
+			clearedHeaders, err := config.SetValue(config.DefaultPath(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if clearedHeaders {
+				profileName := strings.Split(args[0], ".")[1]
+				fmt.Fprintf(stderrWriter(), "[pc] warning: profile %q endpoint changed (server or provider); saved custom headers were cleared because they were bound to the previous endpoint; re-run pc config header set to bind headers to the new endpoint\n", profileName)
+			}
+			return nil
 		},
 	}
 }
@@ -191,7 +547,8 @@ func newContextCmd(a *app) *cobra.Command {
 				if _, ok := f.Contexts[args[0]]; !ok {
 					return fmt.Errorf("context %q not found", args[0])
 				}
-				return config.SetValue(config.DefaultPath(), "current_context", args[0])
+				_, err = config.SetValue(config.DefaultPath(), "current_context", args[0])
+				return err
 			},
 		},
 	)
@@ -366,12 +723,6 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if f.Profiles == nil {
-				f.Profiles = map[string]config.Profile{}
-			}
-			if f.Contexts == nil {
-				f.Contexts = map[string]config.Context{}
-			}
 
 			// Trust-on-first-use: when the user neither pinned a fingerprint nor
 			// opted out of verification, probe the server cert. Fresh Proxmox
@@ -400,7 +751,11 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			}
 
 			if auth.Type == "ticket" {
-				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure); err != nil {
+				headers, err := loginVerifyHeaders(f.Profiles[profile], provider, server, profile, a.headers)
+				if err != nil {
+					return err
+				}
+				if err := verifyTicketLogin(cmd.Context(), provider, server, user, cred, otp, otpRef, fingerprint, insecure, headers); err != nil {
 					return err
 				}
 			}
@@ -412,7 +767,34 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				auth.SecretRef = fmt.Sprintf("keyring://%s/%s", keyringService, profile)
 			}
 
-			prof := config.Profile{Provider: orElse(provider, "pve"), Server: server, Auth: auth}
+			// Login may spend time probing TLS or verifying a ticket. Re-read just
+			// before saving so concurrent header edits/removals are preserved rather
+			// than overwritten by the snapshot used for the verification request.
+			f, err = config.Load(path)
+			if err != nil {
+				return err
+			}
+			if f.Profiles == nil {
+				f.Profiles = map[string]config.Profile{}
+			}
+			if f.Contexts == nil {
+				f.Contexts = map[string]config.Context{}
+			}
+			existing := f.Profiles[profile]
+			preservedHeaders, preservedRefs := existing.Headers, existing.HeaderRefs
+			if (len(preservedHeaders) > 0 || len(preservedRefs) > 0) &&
+				!config.SameServerEndpoint(existing.Provider, existing.Server, provider, server) {
+				preservedHeaders, preservedRefs = nil, nil
+				warnProfileHeadersRemoved(profile, existing.Provider, existing.Server, provider, server)
+			}
+
+			prof := config.Profile{
+				Provider:   orElse(provider, "pve"),
+				Server:     server,
+				Auth:       auth,
+				Headers:    preservedHeaders,
+				HeaderRefs: preservedRefs,
+			}
 			prof.TLS.Fingerprint = fingerprint
 			if insecure {
 				verify := false
@@ -456,13 +838,29 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+func warnProfileHeadersRemoved(profile, previousProvider, previousServer, newProvider, newServer string) {
+	fmt.Fprintf(stderrWriter(), "[pc] warning: saved headers (including header references) for profile %q were removed because the new endpoint %s (provider %s) differs from the previous profile endpoint %s (provider %s); re-run `pc config header set` to bind headers to this server\n", profile, newServer, orElse(newProvider, "pve"), previousServer, orElse(previousProvider, "pve"))
+}
+
+// loginVerifyHeaders resolves the saved headers that apply to an auth-login
+// verification request. Saved headers and references are bound to the
+// profile's endpoint, so a changed provider/server drops them before the
+// request (matching what is persisted after login).
+func loginVerifyHeaders(existing config.Profile, provider, server, profile string, flags []string) (config.Headers, error) {
+	profileHeaders, profileRefs := existing.Headers, existing.HeaderRefs
+	if !config.SameServerEndpoint(existing.Provider, existing.Server, provider, server) {
+		profileHeaders, profileRefs = nil, nil
+	}
+	return config.ResolveHeaders(profileHeaders, profileRefs, profile, flags, nil)
+}
+
 // verifyTicketLogin performs a ticket login at `auth login` time when a
 // two-factor code was supplied (--otp, --otp-ref, PVE_CLI_OTP) or stdin is a
 // terminal, so bad credentials or a rejected code fail the login (nothing is
 // saved) and a two-factor ticket is cached for later commands. A server that
 // can't be reached only warns, like the certificate probe. Non-interactive
 // logins without a code stay offline, as before.
-func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool) error {
+func verifyTicketLogin(ctx context.Context, provider, server, user, password, otp, otpRef, fingerprint string, insecure bool, headers config.Headers) error {
 	// A TOTP code expires in seconds, so argv is acceptable for it; a typed
 	// response such as recovery:<key> stays valid until used, so warn (§7:
 	// security warnings go to stderr and are not TTY-gated).
@@ -486,7 +884,7 @@ func verifyTicketLogin(ctx context.Context, provider, server, user, password, ot
 	if otp == "" && prompt == nil {
 		return nil
 	}
-	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0)
+	hc, err := transport.NewHTTPClient(transport.TLSConfig{Fingerprint: fingerprint, Insecure: insecure}, 0, config.HeaderFromMap(headers))
 	if err != nil {
 		return err
 	}
@@ -558,7 +956,7 @@ func promptYesNo(prompt string) bool {
 // `--client-key -`) it reads a single line and strips only the trailing newline
 // — intentional leading/trailing spaces in a secret are preserved.
 func promptSecret(prompt string) (string, error) {
-	if isInputTTY() {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)
 		b, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr) // the suppressed Enter leaves the cursor mid-line

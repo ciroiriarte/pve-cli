@@ -62,7 +62,156 @@ profiles:
 ```
 
 `pc config set` accepts dotted keys and coerces scalar types
-(`pc config set profiles.homelab.rate_limit.qps 10`).
+(`pc config set profiles.homelab.rate_limit.qps 10`). It rejects
+`profiles.<name>.headers` and `profiles.<name>.header_refs` paths so header
+values are never coerced (for example `00123` staying a string); use
+`pc config header set` instead.
+
+## Custom HTTP headers
+
+Custom headers are sent on API requests, ticket login, and console websocket
+upgrades. They are mainly useful when a reverse proxy in front of the Proxmox
+API asks the client for extra headers.
+
+A common case is a **Cloudflare Access service token** protecting the API:
+
+```yaml
+profiles:
+  prod:
+    provider: pve
+    server: https://pve.example:8006
+    auth:
+      type: token
+      token_id: "svc@pve!pc"
+      secret_ref: "keyring://pve-cli/prod"
+    header_refs:
+      CF-Access-Client-Id: env:CF_ACCESS_CLIENT_ID
+      CF-Access-Client-Secret: env:CF_ACCESS_CLIENT_SECRET
+```
+
+Only configure these headers when the proxy requires them from the client. If
+`pc` connects to Proxmox directly, or the proxy/Access application does not
+require a service token from clients, no custom headers are needed. When the
+proxy does require them, send Cloudflare's `CF-Access-Client-Id` and
+`CF-Access-Client-Secret` headers on every request, including ticket login.
+For an interactive workstation, keep the secret in the OS keyring instead of
+the environment (see `pc config header set` below).
+
+Headers can be persisted as plaintext literals or as references:
+
+- `headers` stores literal `Name: value` pairs in the config file.
+- `header_refs` stores references resolved only when that header is actually
+  sent: `env:NAME` reads an environment variable, and
+  `keyring://service/key` reads the OS keyring. No secret value is written to
+  the config file.
+
+For example, a non-secret routing header can be literal while the service-token
+secret lives in the keyring (references may point at any existing keyring entry
+with `keyring://service/key`):
+
+```yaml
+profiles:
+  homelab:
+    headers:
+      X-Proxy-Project: operations
+    header_refs:
+      CF-Access-Client-Id: env:CF_ACCESS_CLIENT_ID
+      CF-Access-Client-Secret: keyring://pve-cli/cf-access-homelab
+```
+
+`pc config header set` can create these references for you. Omitting the value
+reads it from stdin (or prompts without echo on a terminal) and stores it in the
+OS keyring, writing only a `keyring://` reference to the config:
+
+```bash
+pc --profile prod config header set CF-Access-Client-Id --ref env:CF_ACCESS_CLIENT_ID
+pc --profile prod config header set CF-Access-Client-Secret   # prompt/stdin -> OS keyring
+printf '%s\n' "$CF_ACCESS_CLIENT_SECRET" | pc --profile prod config header set CF-Access-Client-Secret
+```
+
+Each keyring-backed `set` writes a fresh, randomly keyed OS keyring entry and
+only switches the config reference to it after the config file is saved
+successfully. If saving fails, the staged entry is removed and the previous
+reference and value remain active. Different `PVE_CLI_CONFIG` files (and
+endpoint changes) therefore never share or overwrite each other's generated
+keyring entries. Updating or deleting a keyring-backed header removes only the
+reference from the config; the previous OS keyring entry is left in place (so
+other configs or manual references are not broken) and `pc` prints a note.
+Remove obsolete entries with your OS keyring tool; no header command deletes
+them automatically.
+
+The same header name cannot appear in both `headers` and `header_refs`; setting
+one replaces the other. References are resolved only for headers that will
+actually be sent, so an overridden header reference is not dereferenced, a
+locked keyring does not block a `--header`/`PVE_CLI_HEADERS` override, and
+headers skipped for a different endpoint are never resolved. Resolved values
+are validated like literal values; an empty resolved value is an error.
+
+For a one-off or scripted override, repeat `--header` or set
+`PVE_CLI_HEADERS` to newline-separated `Name: value` lines (blank lines are
+ignored):
+
+```bash
+pc --header 'X-Proxy-Project: operations' --header 'X-Request-Source: pc' node list
+PVE_CLI_HEADERS=$'X-Proxy-Project: operations\nX-Request-Source: pc' pc node list
+```
+
+Header precedence is profile `headers`/`header_refs` < `PVE_CLI_HEADERS` <
+each `--header` flag. Names are case-insensitive; later sources replace earlier
+values for the same name. Names must use RFC 7230 field-name characters. Values
+cannot contain control bytes below `0x20` except HTAB (`0x09`), or DEL (`0x7f`);
+printable bytes and obs-text are allowed. The client reserves `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Set-Cookie`, `CSRFPreventionToken`,
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Host`, `Content-Type`,
+`Upgrade`, all `Sec-WebSocket-*` names, `Accept-Encoding` (setting it disables
+Go's automatic gzip decompression), `Idempotency-Key`, and `X-Idempotency-Key`.
+
+Persisted profile headers and header references are bound to that profile's
+effective endpoint. Endpoint comparison uses each endpoint's own provider
+defaults: omitted HTTP/HTTPS ports mean 80/443 for PVE/PDM, and PBS uses 8007.
+If `--server`/`PVE_CLI_SERVER` or a provider change selects a different
+endpoint, profile headers and header references are skipped and a warning is
+printed; `PVE_CLI_HEADERS` and `--header` still apply. Changing a profile's
+server or provider clears saved headers and header references when the
+effective endpoint changes. Re-run `pc config header set` afterwards to bind
+headers to the new endpoint.
+
+Manage the selected profile's persisted headers with:
+
+```bash
+pc config header list                    # names only; values/refs hidden
+pc config header list --show-values      # include persisted values or refs
+pc config header list -o json            # machine-readable; add --show-values for values
+pc config header list -o yaml
+pc config header set 'X-Proxy-Project: operations'
+pc config header set CF-Access-Client-Id --ref env:CF_ACCESS_CLIENT_ID
+pc config header set CF-Access-Client-Secret  # prompt/stdin -> OS keyring
+pc --context corp config header delete X-Proxy-Project
+pc --context corp config header remove X-Proxy-Project  # alias
+```
+
+The commands honor `--profile`/`--context`, `PVE_CLI_PROFILE`/
+`PVE_CLI_CONTEXT`, and `current_context`. `delete` (`remove` is an alias)
+prompts before removing an existing header, accepts `-y`/`--yes` for scripts,
+and succeeds without a prompt when the name is already absent. `list` prints
+canonicalized names in sorted order without values, and tolerates
+malformed/reserved legacy names. Pass `--show-values` to explicitly print
+`Name: value` / `Name (ref): ref` lines, or to include `value`/`ref` fields in
+`-o json`/`-o yaml` output. If a hand-edited entry is invalid or a name appears
+in both `headers` and `header_refs`, `set` reports the entry and points to
+`pc config header delete <name>`, which removes it without validating the rest
+of the profile.
+
+> **Security:** literal values in `headers` are stored in the config file in
+> plaintext. `pc` warns on stderr when a sensitive-looking header (for example
+> `CF-Access-Client-Secret` or `X-API-Key`) is supplied in plaintext via
+> `--header`, `PVE_CLI_HEADERS`, `pc config header set`, or profile `headers`;
+> prefer `header_refs` or `pc config header set <name>` with the value omitted.
+> `pc config view` and aggregate `pc config get profiles.<name>` /
+> `profiles.<name>.headers` hide every header value regardless of its name
+> (while keeping header reference strings visible). Explicit leaf reads such
+> as `pc config get profiles.<name>.headers.X-Proxy-Project` remain available
+> for scripts. The app-managed config file is written with mode `0600`.
 
 ## Authentication
 
@@ -177,6 +326,7 @@ token/fingerprint.
 | `PVE_CLI_OTP` | two-factor (TOTP) code for ticket auth, used when the server asks for one |
 | `PVE_CLI_TLS_FINGERPRINT` | pinned SHA-256 fingerprint |
 | `PVE_CLI_INSECURE` | disable TLS verification (`true`/`false`) |
+| `PVE_CLI_HEADERS` | newline-separated custom HTTP `Name: value` headers |
 | `PVE_CLI_OUTPUT` | default output format |
 | `PVE_CLI_PROFILE` / `PVE_CLI_CONTEXT` | select profile/context |
 | `PVE_CLI_CONFIG` | config file path |
