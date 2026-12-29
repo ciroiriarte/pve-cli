@@ -6,12 +6,16 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
-## [0.16.2] - 2026-12-28 — Go 1.26.12 security update
+## [0.16.2] - 2026-12-28 — Go 1.26.12 security update and Nix flake
 
 - **Security**: build CI and release binaries with Go **1.26.12** (was 1.26.11)
   and bump `golang.org/x/net` to v0.64.0 (was v0.63.0). This fixes advisories
   GO-2026-7049, GO-2026-7051 and GO-2026-7052 (`net/http`), flagged by the
   `govulncheck` CI gate.
+- **Added**: a Nix flake with a package, an overlay and a dev shell, for Linux
+  (x86_64, aarch64) and Apple Silicon macOS. Run it with
+  `nix run github:ciroiriarte/pve-cli`. Support is best-effort, and Nix builds
+  report `unstable-<commit>` instead of the release version (#66).
 
 ## [0.16.1] - 2026-11-26 — node evacuate halt and capacity docs fixes
 

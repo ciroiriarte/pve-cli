@@ -1,7 +1,7 @@
 -------------------------------------------------------------------
 Mon Dec 28 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.16.2-1
 
-- Go 1.26.12 security update
+- Go 1.26.12 security update and Nix flake
 
 -------------------------------------------------------------------
 Thu Nov 26 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.16.1-1
