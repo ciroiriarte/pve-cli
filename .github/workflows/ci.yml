@@ -45,3 +45,5 @@ jobs:
       # The package build runs no tests, and nixpkgs may ship a newer Go than build-test uses.
       - name: test
         run: nix develop -c go test ./...
+        env:
+          GOTOOLCHAIN: local  # fail rather than download a different Go
