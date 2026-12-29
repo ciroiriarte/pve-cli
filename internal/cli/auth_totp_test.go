@@ -29,6 +29,13 @@ type totpServer struct {
 	mu      sync.Mutex
 	logins  []string // "password" | "challenge" | "renew"
 	headers []string
+	seen    []http.Header
+}
+
+// recordHeaders snapshots the request headers; the caller must hold ts.mu.
+func (ts *totpServer) recordHeaders(r *http.Request) {
+	ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
+	ts.seen = append(ts.seen, r.Header.Clone())
 }
 
 func newTOTPServer(t *testing.T) *totpServer {
@@ -40,7 +47,7 @@ func newTOTPServer(t *testing.T) *totpServer {
 		f := r.PostForm
 		ts.mu.Lock()
 		defer ts.mu.Unlock()
-		ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
+		ts.recordHeaders(r)
 		full := `{"data":{"username":"ops@pve","ticket":"` + totpTicket + `","CSRFPreventionToken":"c"}}`
 		switch {
 		case f.Get("username") != totpUser:
@@ -64,7 +71,7 @@ func newTOTPServer(t *testing.T) *totpServer {
 	})
 	mux.HandleFunc("/api2/json/version", func(w http.ResponseWriter, r *http.Request) {
 		ts.mu.Lock()
-		ts.headers = append(ts.headers, r.Header.Get("X-Login-Route"))
+		ts.recordHeaders(r)
 		ts.mu.Unlock()
 		if c, err := r.Cookie("PVEAuthCookie"); err != nil || c.Value != totpTicket {
 			http.Error(w, "authentication failure", http.StatusUnauthorized)
@@ -214,9 +221,23 @@ func TestAuthLoginChangedServerClearsSavedHeadersAndRefs(t *testing.T) {
 		t.Errorf("changed-server header warning should say removed, not 'were not sent': %q", stderr)
 	}
 	ts.mu.Lock()
-	for i, got := range ts.headers {
-		if got != "" {
+	if len(ts.seen) == 0 {
+		ts.mu.Unlock()
+		t.Fatal("ticket verification did not reach the test server")
+	}
+	for i, h := range ts.seen {
+		if got := h.Get("X-Login-Route"); got != "" {
 			t.Errorf("ticket request %d carried old-server header %q", i+1, got)
+		}
+		if got := h.Get("CF-Access-Client-Secret"); got != "" {
+			t.Errorf("ticket request %d carried old-server reference header %q", i+1, got)
+		}
+		for name, values := range h {
+			for _, value := range values {
+				if strings.Contains(value, "old-header-secret") {
+					t.Errorf("ticket request %d leaked old reference value in %s", i+1, name)
+				}
+			}
 		}
 	}
 	ts.mu.Unlock()
@@ -244,24 +265,29 @@ func TestAuthLoginProviderSwitchClearsSavedHeadersBothDirections(t *testing.T) {
 			noTTY(t)
 			t.Setenv("PVE_CLI_HEADERS", "")
 			t.Setenv("PC_TEST_OLD_HEADER", "old-header-secret")
+			existing := config.Profile{
+				Provider:   tc.existingProvider,
+				Server:     "https://portless.example",
+				Auth:       config.AuthConfig{Type: "token", TokenID: "u@pve!c"},
+				Headers:    config.Headers{"X-Login-Route": "old-server-only"},
+				HeaderRefs: config.HeaderRefs{"CF-Access-Client-Id": "env:PC_TEST_OLD_HEADER"},
+			}
 			path := config.DefaultPath()
 			if err := config.Save(path, &config.File{
 				CurrentContext: "tfa",
 				Contexts:       map[string]config.Context{"tfa": {Profile: "tfa"}},
-				Profiles: map[string]config.Profile{
-					"tfa": {
-						Provider:   tc.existingProvider,
-						Server:     "https://portless.example",
-						Auth:       config.AuthConfig{Type: "token", TokenID: "u@pve!c"},
-						Headers:    config.Headers{"X-Login-Route": "old-server-only"},
-						HeaderRefs: config.HeaderRefs{"CF-Access-Client-Id": "env:PC_TEST_OLD_HEADER"},
-					},
-				},
+				Profiles:       map[string]config.Profile{"tfa": existing},
 			}); err != nil {
 				t.Fatal(err)
 			}
+			verifyHeaders, err := loginVerifyHeaders(existing, tc.loginProvider, existing.Server, "tfa", nil)
+			if err != nil {
+				t.Fatalf("resolve login verify headers: %v", err)
+			}
+			if len(verifyHeaders) != 0 {
+				t.Errorf("provider-switch verify step would send saved headers: %#v", verifyHeaders)
+			}
 
-			var err error
 			stderr := captureStderr(t, func() {
 				_, err = runCLI(t, "auth", "login", "https://portless.example",
 					"--provider", tc.loginProvider,

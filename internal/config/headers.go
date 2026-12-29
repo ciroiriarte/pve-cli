@@ -159,7 +159,7 @@ func NormalizeHeaders(headers Headers, source string) (Headers, error) {
 	for _, name := range sortedStringKeys(headers) {
 		canonical, value, err := ValidateHeader(name, headers[name], source)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w; remove the saved entry with `pc config header delete %q`", err, name)
 		}
 		normalized[canonical] = value
 	}
@@ -172,7 +172,7 @@ func NormalizeHeaderRefs(refs HeaderRefs, source string) (HeaderRefs, error) {
 	for _, name := range sortedStringKeys(refs) {
 		canonical, err := ValidateHeaderReference(name, refs[name], source)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w; remove the saved entry with `pc config header delete %q`", err, name)
 		}
 		normalized[canonical] = refs[name]
 	}
@@ -193,7 +193,7 @@ func NormalizeHeaderSources(headers Headers, refs HeaderRefs, profileName string
 	}
 	for _, name := range sortedStringKeys(normalizedHeaders) {
 		if _, ok := normalizedRefs[name]; ok {
-			return nil, nil, errf("%s: header %q is set in both headers and header_refs; remove one", label, name)
+			return nil, nil, errf("%s: header %q is set in both headers and header_refs; remove one with `pc config header delete %q`", label, name, name)
 		}
 	}
 	return normalizedHeaders, normalizedRefs, nil

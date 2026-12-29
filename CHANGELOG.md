@@ -13,11 +13,16 @@ surface may change between minor releases.
   `keyring://service/key`, resolved only when the header is sent), with
   repeatable `--header` flags, or via newline-separated `PVE_CLI_HEADERS`.
   `pc config header set <name>` with the value omitted (or `-`) reads it from
-  stdin (prompting without echo on a terminal) and stores it in the OS keyring;
-  `--ref` saves an `env:`/`keyring://` reference. New `pc config header
-  list|set|delete` commands manage saved headers (`remove` remains an alias);
-  `list` supports `-o json|yaml`, hides values and refs unless `--show-values`
-  is passed, and tolerates legacy malformed names. Persisted headers and refs
+  stdin (prompting without echo on a terminal) and stores it in the OS keyring
+  under a fresh unique entry each time (staging prevents a failed config save
+  from overwriting the active secret, and entries are isolated across config
+  files and endpoint changes); `--ref` saves an `env:`/`keyring://` reference.
+  New `pc config header list|set|delete` commands manage saved headers
+  (`remove` remains an alias); `delete` confirms existing removals and accepts
+  `-y`/`--yes`, `list` supports `-o json|yaml`, hides values and refs unless
+  `--show-values` is passed, and tolerates legacy malformed names. Updating or
+  deleting a keyring-backed header leaves the old keyring entry in place and
+  says so. Persisted headers and refs
   are bound to the profile endpoint using provider-aware port defaults, skipped
   with a warning when `--server`/`PVE_CLI_SERVER` or a provider change selects
   a different endpoint, and cleared when a profile's effective endpoint

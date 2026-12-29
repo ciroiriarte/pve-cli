@@ -129,6 +129,17 @@ pc --profile prod config header set CF-Access-Client-Secret   # prompt/stdin -> 
 printf '%s\n' "$CF_ACCESS_CLIENT_SECRET" | pc --profile prod config header set CF-Access-Client-Secret
 ```
 
+Each keyring-backed `set` writes a fresh, randomly keyed OS keyring entry and
+only switches the config reference to it after the config file is saved
+successfully. If saving fails, the staged entry is removed and the previous
+reference and value remain active. Different `PVE_CLI_CONFIG` files (and
+endpoint changes) therefore never share or overwrite each other's generated
+keyring entries. Updating or deleting a keyring-backed header removes only the
+reference from the config; the previous OS keyring entry is left in place (so
+other configs or manual references are not broken) and `pc` prints a note.
+Remove obsolete entries with your OS keyring tool; no header command deletes
+them automatically.
+
 The same header name cannot appear in both `headers` and `header_refs`; setting
 one replaces the other. References are resolved only for headers that will
 actually be sent, so an overridden header reference is not dereferenced, a
@@ -181,10 +192,15 @@ pc --context corp config header remove X-Proxy-Project  # alias
 
 The commands honor `--profile`/`--context`, `PVE_CLI_PROFILE`/
 `PVE_CLI_CONTEXT`, and `current_context`. `delete` (`remove` is an alias)
-succeeds when the name is already absent. `list` prints canonicalized names in
-sorted order without values, and tolerates malformed/reserved legacy names.
-Pass `--show-values` to explicitly print `Name: value` / `Name (ref): ref`
-lines, or to include `value`/`ref` fields in `-o json`/`-o yaml` output.
+prompts before removing an existing header, accepts `-y`/`--yes` for scripts,
+and succeeds without a prompt when the name is already absent. `list` prints
+canonicalized names in sorted order without values, and tolerates
+malformed/reserved legacy names. Pass `--show-values` to explicitly print
+`Name: value` / `Name (ref): ref` lines, or to include `value`/`ref` fields in
+`-o json`/`-o yaml` output. If a hand-edited entry is invalid or a name appears
+in both `headers` and `header_refs`, `set` reports the entry and points to
+`pc config header delete <name>`, which removes it without validating the rest
+of the profile.
 
 > **Security:** literal values in `headers` are stored in the config file in
 > plaintext. `pc` warns on stderr when a sensitive-looking header (for example

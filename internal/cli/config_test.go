@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,19 @@ func withTempConfig(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("PVE_CLI_CONFIG", path)
 	return path
+}
+
+func keyringKeyFromRef(t *testing.T, service, ref string) string {
+	t.Helper()
+	prefix := "keyring://" + service + "/"
+	if !strings.HasPrefix(ref, prefix) {
+		t.Fatalf("keyring ref %q does not start with %q", ref, prefix)
+	}
+	key := strings.TrimPrefix(ref, prefix)
+	if key == "" {
+		t.Fatalf("keyring ref %q has an empty key", ref)
+	}
+	return key
 }
 
 func TestConfigSetGetRoundTrip(t *testing.T) {
@@ -259,10 +273,10 @@ func TestConfigHeaderCommandsPersistAndSelectProfile(t *testing.T) {
 	}
 	t.Setenv("PVE_CLI_PROFILE", "")
 
-	if _, err := runCLI(t, "--context", "corp", "config", "header", "delete", "x-alpha"); err != nil {
+	if _, err := runCLI(t, "--context", "corp", "config", "header", "delete", "x-alpha", "--yes"); err != nil {
 		t.Fatalf("delete header: %v", err)
 	}
-	if _, err := runCLI(t, "--context", "corp", "config", "header", "remove", "X-Alpha"); err != nil {
+	if _, err := runCLI(t, "--context", "corp", "config", "header", "remove", "X-Alpha", "--yes"); err != nil {
 		t.Fatalf("idempotent remove alias: %v", err)
 	}
 
@@ -322,7 +336,7 @@ func TestConfigHeaderRemoveMalformedRawName(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCLI(t, "config", "header", "delete", "bad header"); err != nil {
+	if _, err := runCLI(t, "config", "header", "delete", "bad header", "--yes"); err != nil {
 		t.Fatalf("delete malformed raw name: %v", err)
 	}
 	f, err := config.Load(path)
@@ -378,23 +392,25 @@ func TestConfigHeaderSetRefsAndKeyring(t *testing.T) {
 	if len(p.Headers) != 1 {
 		t.Errorf("Headers = %#v, want only X-Code", p.Headers)
 	}
-	wantRefs := map[string]string{
-		"Cf-Access-Client-Id":     "env:PC_TEST_PROXY_ID",
-		"Cf-Access-Client-Secret": "keyring://pve-cli/header:home:Cf-Access-Client-Secret",
-		"X-Proxy-Secret":          "keyring://pve-cli/header:home:X-Proxy-Secret",
+	if got := p.HeaderRefs["Cf-Access-Client-Id"]; got != "env:PC_TEST_PROXY_ID" {
+		t.Errorf("HeaderRefs[Cf-Access-Client-Id] = %q, want env:PC_TEST_PROXY_ID", got)
 	}
-	for name, want := range wantRefs {
-		if got := p.HeaderRefs[name]; got != want {
-			t.Errorf("HeaderRefs[%q] = %q, want %q", name, got, want)
+	keyringRefs := map[string]string{}
+	for _, name := range []string{"Cf-Access-Client-Secret", "X-Proxy-Secret"} {
+		ref := p.HeaderRefs[name]
+		keyringRefs[name] = ref
+		if !strings.HasPrefix(ref, "keyring://pve-cli/header:") {
+			t.Errorf("HeaderRefs[%q] = %q, want generated keyring ref", name, ref)
+			continue
+		}
+		if got, err := keyring.Get(keyringService, keyringKeyFromRef(t, keyringService, ref)); err != nil {
+			t.Errorf("keyring lookup for %s: %v", ref, err)
+		} else if want := map[string]string{"Cf-Access-Client-Secret": "stdin-secret-value", "X-Proxy-Secret": "dash-secret-value"}[name]; got != want {
+			t.Errorf("keyring value for %s = %q, want %q", name, got, want)
 		}
 	}
-	for _, key := range []struct{ name, want string }{
-		{"header:home:Cf-Access-Client-Secret", "stdin-secret-value"},
-		{"header:home:X-Proxy-Secret", "dash-secret-value"},
-	} {
-		if got, err := keyring.Get("pve-cli", key.name); err != nil || got != key.want {
-			t.Errorf("keyring %q = %q, %v; want %q", key.name, got, err, key.want)
-		}
+	if keyringRefs["Cf-Access-Client-Secret"] == keyringRefs["X-Proxy-Secret"] {
+		t.Errorf("two keyring headers share a keyring entry: %q", keyringRefs["Cf-Access-Client-Secret"])
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -435,9 +451,9 @@ func TestConfigHeaderSetRefsAndKeyring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Cf-Access-Client-Id (ref): env:PC_TEST_PROXY_ID\n",
-		"Cf-Access-Client-Secret (ref): keyring://pve-cli/header:home:Cf-Access-Client-Secret\n",
+		fmt.Sprintf("Cf-Access-Client-Secret (ref): %s\n", keyringRefs["Cf-Access-Client-Secret"]),
 		"X-Code: 00123\n",
-		"X-Proxy-Secret (ref): keyring://pve-cli/header:home:X-Proxy-Secret\n",
+		fmt.Sprintf("X-Proxy-Secret (ref): %s\n", keyringRefs["X-Proxy-Secret"]),
 	} {
 		if !strings.Contains(withValues, want) {
 			t.Errorf("--show-values output missing %q:\n%s", want, withValues)
@@ -538,11 +554,21 @@ func TestConfigHeaderSetRefsAndKeyring(t *testing.T) {
 	}
 
 	// delete removes a header reference too.
-	if _, err := runCLI(t, "config", "header", "delete", "cf-access-client-id"); err != nil {
+	if _, err := runCLI(t, "config", "header", "delete", "cf-access-client-id", "--yes"); err != nil {
 		t.Fatalf("delete literal header: %v", err)
 	}
-	if _, err := runCLI(t, "config", "header", "remove", "x-proxy-secret"); err != nil {
-		t.Fatalf("remove ref header via alias: %v", err)
+	var removeErr error
+	stderr := captureStderr(t, func() {
+		_, removeErr = runCLI(t, "config", "header", "remove", "x-proxy-secret", "--yes")
+	})
+	if removeErr != nil {
+		t.Fatalf("remove ref header via alias: %v", removeErr)
+	}
+	if !strings.Contains(stderr, "OS keyring entry") {
+		t.Errorf("removing a keyring-backed header should explain keyring retention, got %q", stderr)
+	}
+	if got, err := keyring.Get(keyringService, keyringKeyFromRef(t, keyringService, keyringRefs["X-Proxy-Secret"])); err != nil || got != "dash-secret-value" {
+		t.Errorf("removed header's keyring entry = %q, %v; want retained dash-secret-value", got, err)
 	}
 	f, err = config.Load(path)
 	if err != nil {
@@ -554,6 +580,251 @@ func TestConfigHeaderSetRefsAndKeyring(t *testing.T) {
 	}
 	if _, ok := p.HeaderRefs["X-Proxy-Secret"]; ok {
 		t.Errorf("removed ref header still present: %#v", p.HeaderRefs)
+	}
+}
+
+func TestConfigHeaderKeyringEntriesAreIsolatedPerConfigAndUpdate(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	pathA := filepath.Join(t.TempDir(), "a.yaml")
+	pathB := filepath.Join(t.TempDir(), "b.yaml")
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	t.Setenv("PVE_CLI_HEADERS", "")
+	for _, tc := range []struct{ path, server string }{
+		{pathA, "https://a.example:8006"},
+		{pathB, "https://b.example:8006"},
+	} {
+		if err := config.Save(tc.path, &config.File{
+			CurrentContext: "home",
+			Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+			Profiles:       map[string]config.Profile{"home": {Provider: "pve", Server: tc.server}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSecret := func(path, secret string) string {
+		t.Helper()
+		t.Setenv("PVE_CLI_CONFIG", path)
+		withStdin(t, secret+"\n")
+		var setErr error
+		captureStderr(t, func() {
+			_, setErr = runCLI(t, "config", "header", "set", "CF-Access-Client-Secret")
+		})
+		if setErr != nil {
+			t.Fatalf("set secret in %s: %v", path, setErr)
+		}
+		f, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := f.Profiles["home"].HeaderRefs["Cf-Access-Client-Secret"]
+		if ref == "" {
+			t.Fatalf("profile in %s has no keyring header ref", path)
+		}
+		if got, err := keyring.Get(keyringService, keyringKeyFromRef(t, keyringService, ref)); err != nil || got != secret {
+			t.Fatalf("keyring entry for %s = %q, %v; want %q", path, got, err, secret)
+		}
+		return ref
+	}
+	resolveHeader := func(path string) string {
+		t.Helper()
+		f, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := config.Resolve(f, config.Overrides{})
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", path, err)
+		}
+		return s.Headers["Cf-Access-Client-Secret"]
+	}
+
+	refA := setSecret(pathA, "secret-a")
+	refB := setSecret(pathB, "secret-b")
+	if refA == refB {
+		t.Fatalf("different configs share keyring entry %q", refA)
+	}
+	if got := resolveHeader(pathA); got != "secret-a" {
+		t.Errorf("config A header = %q, want secret-a", got)
+	}
+	if got := resolveHeader(pathB); got != "secret-b" {
+		t.Errorf("config B header = %q, want secret-b", got)
+	}
+	fA, err := config.Load(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fA.Profiles["home"].HeaderRefs["Cf-Access-Client-Secret"]; got != refA {
+		t.Fatalf("setting config B changed config A ref to %q", got)
+	}
+
+	refA2 := setSecret(pathA, "secret-a2")
+	if refA2 == refA {
+		t.Errorf("updating config A reused active keyring ref %q", refA)
+	}
+	if got := resolveHeader(pathA); got != "secret-a2" {
+		t.Errorf("updated config A header = %q, want secret-a2", got)
+	}
+	if got := resolveHeader(pathB); got != "secret-b" {
+		t.Errorf("updating config A changed config B header to %q", got)
+	}
+	if got, err := keyring.Get(keyringService, keyringKeyFromRef(t, keyringService, refA)); err != nil || got != "secret-a" {
+		t.Errorf("old keyring entry = %q, %v; want retained secret-a", got, err)
+	}
+}
+
+func TestConfigHeaderKeyringSaveFailurePreservesActiveValue(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	path := withTempConfig(t)
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+		Profiles:       map[string]config.Profile{"home": {Provider: "pve", Server: "https://home:8006"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	withStdin(t, "old-secret\n")
+	if _, err := runCLI(t, "config", "header", "set", "CF-Access-Client-Secret"); err != nil {
+		t.Fatalf("initial set: %v", err)
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRef := f.Profiles["home"].HeaderRefs["Cf-Access-Client-Secret"]
+	oldKey := keyringKeyFromRef(t, keyringService, oldRef)
+
+	oldSave := saveConfigFile
+	var stagedRef string
+	saveConfigFile = func(_ string, f *config.File) error {
+		stagedRef = f.Profiles["home"].HeaderRefs["Cf-Access-Client-Secret"]
+		return errors.New("simulated disk full")
+	}
+	t.Cleanup(func() { saveConfigFile = oldSave })
+
+	withStdin(t, "new-secret\n")
+	_, err = runCLI(t, "config", "header", "set", "CF-Access-Client-Secret")
+	if err == nil || !strings.Contains(err.Error(), "simulated disk full") {
+		t.Fatalf("set with failing save: got %v, want simulated disk full", err)
+	}
+	if stagedRef == "" {
+		t.Fatal("save was not attempted with a new header ref")
+	}
+	if stagedRef == oldRef {
+		t.Fatalf("staged ref reused active ref %q", oldRef)
+	}
+	stagedKey := keyringKeyFromRef(t, keyringService, stagedRef)
+	if _, err := keyring.Get(keyringService, stagedKey); err == nil {
+		t.Errorf("failed save left staged keyring entry %q behind", stagedKey)
+	}
+	if got, err := keyring.Get(keyringService, oldKey); err != nil || got != "old-secret" {
+		t.Errorf("active keyring value = %q, %v; want old-secret", got, err)
+	}
+	f, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].HeaderRefs["Cf-Access-Client-Secret"]; got != oldRef {
+		t.Errorf("saved header ref = %q, want unchanged %q", got, oldRef)
+	}
+	s, err := config.Resolve(f, config.Overrides{})
+	if err != nil {
+		t.Fatalf("Resolve after failed save: %v", err)
+	}
+	if got := s.Headers["Cf-Access-Client-Secret"]; got != "old-secret" {
+		t.Errorf("resolved header after failed save = %q, want old-secret", got)
+	}
+}
+
+func TestConfigHeaderSetEmptyValueIsConfigError(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	path := withTempConfig(t)
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+		Profiles:       map[string]config.Profile{"home": {Provider: "pve", Server: "https://home:8006"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, stdin, want string }{
+		{"blank line", "\n", "value is empty"},
+		{"eof", "", "no value on stdin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withStdin(t, tc.stdin)
+			_, err := runCLI(t, "config", "header", "set", "X-Proxy-Secret")
+			if err == nil {
+				t.Fatal("expected an empty-value error")
+			}
+			if code := ExitCodeFor(err); code != ExitAuthConfig {
+				t.Errorf("exit code = %d, want %d (err %v)", code, ExitAuthConfig, err)
+			}
+			if !strings.Contains(err.Error(), `header "X-Proxy-Secret"`) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q and %q", err, `header "X-Proxy-Secret"`, tc.want)
+			}
+		})
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Profiles["home"]
+	if len(p.Headers) != 0 || len(p.HeaderRefs) != 0 {
+		t.Errorf("empty value modified config: headers=%#v refs=%#v", p.Headers, p.HeaderRefs)
+	}
+}
+
+func TestConfigHeaderDeleteRequiresConfirmation(t *testing.T) {
+	path := withTempConfig(t)
+	t.Setenv("PVE_CLI_PROFILE", "")
+	t.Setenv("PVE_CLI_CONTEXT", "")
+	if err := config.Save(path, &config.File{
+		CurrentContext: "home",
+		Contexts:       map[string]config.Context{"home": {Profile: "home"}},
+		Profiles: map[string]config.Profile{
+			"home": {Provider: "pve", Server: "https://home:8006", Headers: config.Headers{"X-Proxy-Project": "ops"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runCLI(t, "config", "header", "delete", "X-Proxy-Project")
+	if err == nil || !strings.Contains(err.Error(), "refusing destructive action") {
+		t.Fatalf("delete without --yes = %v, want confirm refusal", err)
+	}
+	for _, want := range []string{`profile "home"`, `"X-Proxy-Project"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("confirm refusal %q does not contain %q", err, want)
+		}
+	}
+	f, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Profiles["home"].Headers["X-Proxy-Project"]; got != "ops" {
+		t.Errorf("header after refused delete = %q, want ops", got)
+	}
+
+	if _, err := runCLI(t, "config", "header", "delete", "X-Proxy-Project", "--yes"); err != nil {
+		t.Fatalf("delete with --yes: %v", err)
+	}
+	f, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.Profiles["home"].Headers["X-Proxy-Project"]; ok {
+		t.Errorf("header still present after confirmed delete: %#v", f.Profiles["home"].Headers)
+	}
+	// Idempotent when already absent: no confirmation needed and no mutation.
+	if _, err := runCLI(t, "config", "header", "delete", "X-Proxy-Project"); err != nil {
+		t.Fatalf("delete absent header: %v", err)
 	}
 }
 
@@ -627,6 +898,12 @@ func TestConfigHeaderValidationAndWarnings(t *testing.T) {
 	}
 	if _, ok := p.Headers["X-Code"]; ok {
 		t.Errorf("rejected config set wrote X-Code: %#v", p.Headers)
+	}
+	if _, ok := p.Headers["X-New"]; ok {
+		t.Errorf("rejected config set wrote X-New to headers: %#v", p.Headers)
+	}
+	if _, ok := p.HeaderRefs["X-New"]; ok {
+		t.Errorf("rejected config set wrote X-New to header_refs: %#v", p.HeaderRefs)
 	}
 }
 
