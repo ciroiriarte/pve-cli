@@ -1,4 +1,9 @@
 -------------------------------------------------------------------
+Tue Dec 29 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.19.0-1
+
+- clear stale VM locks
+
+-------------------------------------------------------------------
 Tue Dec 29 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.18.0-1
 
 - cluster status, readable storage and Ceph tables
