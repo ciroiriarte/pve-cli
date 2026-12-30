@@ -79,7 +79,7 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 				return err
 			}
 			if conf.VMState != "" {
-				fmt.Fprintf(stderrWriter(), "warning: %s still has saved memory from an interrupted hibernation (%s), and its next start would load it. "+
+				fmt.Fprintf(stderrWriter(), "warning: %s still has saved memory (%s), usually from an interrupted hibernation, and its next start would load it. "+
 					"If the VM has run since, that can corrupt its disks: after unlocking, run `pc vm config %d --set delete=vmstate` before starting it\n", vm, conf.VMState, g.VMID)
 			}
 			if err := confirm(a, fmt.Sprintf("clear the %q lock on %s?", conf.Lock, vm)); err != nil {

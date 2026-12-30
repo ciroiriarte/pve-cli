@@ -22,6 +22,7 @@ type unlockServer struct {
 	vmstate  string            // saved hibernation state, if any
 	taskLate string            // task that appears on pve-01 once both online nodes were asked
 	taskGets int
+	relock   bool // the config changes, still locked, while tasks are read
 	puts     []string
 	requests int
 }
@@ -55,6 +56,11 @@ func newUnlockServer(t *testing.T, user string) *unlockServer {
 		case path == "/nodes/pve-01/qemu/100/config" && r.Method == http.MethodPut:
 			_ = r.ParseForm()
 			s.puts = append(s.puts, r.Form.Encode())
+			if r.Form.Get("digest") != s.digest {
+				w.WriteHeader(http.StatusInternalServerError)
+				w.Write([]byte(`{"data":null,"message":"checksum mismatch (file change by other user?)"}`))
+				return
+			}
 			if !s.keepLock {
 				s.lock = ""
 			}
@@ -77,6 +83,9 @@ func newUnlockServer(t *testing.T, user string) *unlockServer {
 				return
 			}
 			s.taskGets++
+			if s.relock {
+				s.digest = "d9"
+			}
 			if node == "pve-01" && s.taskGets > 2 && s.taskLate != "" {
 				fmt.Fprintf(w, `{"data":[%s]}`, s.taskLate)
 				return
@@ -261,11 +270,12 @@ func TestVMUnlockNeedsRootTicket(t *testing.T) {
 
 func TestVMUnlockFailures(t *testing.T) {
 	s := newUnlockServer(t, "root@pam")
-	s.putError, s.keepLock = "checksum mismatch (file change by other user?)", true
+	s.relock = true // also pins the order: the config is read before the tasks
 	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), "changed after its lock was read") || ExitCodeFor(err) != ExitAPIServer {
 		t.Errorf("digest mismatch: err = %v", err)
 	}
-	s.putError = ""
+	s = newUnlockServer(t, "root@pam")
+	s.keepLock = true
 	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), "still has") {
 		t.Errorf("lock kept: err = %v", err)
 	}
