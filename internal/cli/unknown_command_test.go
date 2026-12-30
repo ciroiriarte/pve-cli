@@ -38,6 +38,8 @@ func TestCheckSubcommand(t *testing.T) {
 		{"vm --context lab nosuch", `unknown command "nosuch" for "pc vm"`},
 		{"--context lab vm nosuch", `unknown command "nosuch" for "pc vm"`},
 		{"vm strat 100", "did you mean start"},
+		{"vm help nosuch", `unknown command "help" for "pc vm"`},
+		{"vm -- nosuch", `unknown command "nosuch" for "pc vm"`},
 		{"vm --context lab", ""},
 		{"vm nosuch --help", ""},
 		{"vm help", ""},

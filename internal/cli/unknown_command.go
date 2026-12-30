@@ -25,7 +25,7 @@ func checkSubcommand(root *cobra.Command, args []string) error {
 		return nil
 	}
 	name := c.Flags().Arg(0)
-	if name == "help" {
+	if name == "help" && c.Flags().NArg() == 1 {
 		return nil // `pc vm help` shows the group's help
 	}
 	msg := fmt.Sprintf("unknown command %q for %q", name, c.CommandPath())
