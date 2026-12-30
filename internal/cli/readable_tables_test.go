@@ -318,6 +318,30 @@ func TestStorageUsageOfflineNode(t *testing.T) {
 		"rbd,(shared),rbd,available,2.0GiB,4.0GiB,50.0%")
 }
 
+// json/yaml doesn't need the node list, so it must not request it (the server
+// fails the test on an unexpected request).
+func TestStorageUsageJSONSkipsNodeList(t *testing.T) {
+	srv := payloadServer(t, map[string]string{"/cluster/resources?type=storage": usageRows})
+	for _, format := range []string{"json", "yaml"} {
+		if _, err := runCLI(t, withCreds(srv, "storage", "list", "--usage", "-o", format)...); err != nil {
+			t.Errorf("%s: %v", format, err)
+		}
+	}
+}
+
+// With every node that has it offline, a shared storage has no usable figures.
+func TestStorageUsageAllNodesOffline(t *testing.T) {
+	rows := []map[string]any{
+		{"storage": "rbd", "node": "pve-01", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 1.0, "maxdisk": 2.0},
+		{"storage": "rbd", "node": "pve-02", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 1.0, "maxdisk": 2.0},
+	}
+	nodes := []map[string]any{{"node": "pve-01", "status": "offline"}, {"node": "pve-02", "status": "offline"}}
+	want := [][]string{{"rbd", "pve-01", "rbd", "node offline", "", "", ""}, {"rbd", "pve-02", "rbd", "node offline", "", "", ""}}
+	if got := storageUsageTable(rows, nodes).Rows; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 func TestStorageStatusInactive(t *testing.T) {
 	srv := payloadServer(t, map[string]string{"/nodes/pve-01/storage/nfs/status": `{"active":0,"used":0,"avail":0,"total":0}`})
 	wantRows(t, csvRows(t, srv, "storage", "status", "nfs", "--node", "pve-01"), "active,no", "avail,", "total,", "used,")

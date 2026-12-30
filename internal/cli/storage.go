@@ -194,9 +194,12 @@ func newStorageCmd(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				nodes, err := getRows(cmd.Context(), p, "/cluster/resources", url.Values{"type": {"node"}})
-				if err != nil {
-					return err
+				var nodes []map[string]any
+				if !a.machineOutput() { // only the table uses them
+					nodes, err = getRows(cmd.Context(), p, "/cluster/resources", url.Values{"type": {"node"}})
+					if err != nil {
+						return err
+					}
 				}
 				return a.render(storageUsageTable(rows, nodes))
 			}
