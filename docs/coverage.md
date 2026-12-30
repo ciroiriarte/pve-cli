@@ -139,7 +139,7 @@ either wrapped by a **curated** `pc` command or reachable only via the
 | `PUT /nodes/{node}/qemu/{vmid}/cloudinit` | vm cloudinit --regenerate |
 | `GET /nodes/{node}/qemu/{vmid}/cloudinit/dump` | vm cloudinit --dump |
 | `GET /nodes/{node}/qemu/{vmid}/config` | vm show/config |
-| `PUT /nodes/{node}/qemu/{vmid}/config` | vm config --set |
+| `PUT /nodes/{node}/qemu/{vmid}/config` | vm unlock |
 | `GET /nodes/{node}/qemu/{vmid}/firewall/aliases` | vm firewall aliases |
 | `GET /nodes/{node}/qemu/{vmid}/firewall/ipset` | vm firewall ipset |
 | `GET /nodes/{node}/qemu/{vmid}/firewall/options` | vm firewall options |

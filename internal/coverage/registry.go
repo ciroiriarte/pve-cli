@@ -192,6 +192,7 @@ func init() {
 	regGuest("template", "POST", "/template")
 	// qemu-only guest extras
 	reg("vm reset", "POST", "/nodes/{node}/qemu/{vmid}/status/reset")
+	reg("vm unlock", "PUT", "/nodes/{node}/qemu/{vmid}/config")
 	reg("vm move-disk", "POST", "/nodes/{node}/qemu/{vmid}/move_disk")
 	reg("vm unlink", "PUT", "/nodes/{node}/qemu/{vmid}/unlink")
 	reg("vm sendkey", "PUT", "/nodes/{node}/qemu/{vmid}/sendkey")
