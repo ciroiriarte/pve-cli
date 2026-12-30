@@ -422,7 +422,11 @@ func Execute() int {
 	if handled, code := dispatchPlugin(root, os.Args[1:]); handled {
 		return code
 	}
-	if err := root.Execute(); err != nil {
+	err := checkSubcommand(root, os.Args[1:])
+	if err == nil {
+		err = root.Execute()
+	}
+	if err != nil {
 		// A health verdict (cluster check) is already reported on stdout.
 		var chk *checkExit
 		if !errors.As(err, &chk) {

@@ -10,6 +10,8 @@ surface may change between minor releases.
   first, and refuses while a task that may hold the lock is running or when the VM
   is hibernated. PVE only, with a root@pam password login; Proxmox accepts neither
   API tokens nor containers here (#77).
+- **Fixed**: an unknown subcommand, such as `pc ct unlock`, printed the group's
+  help and exited 0. It now fails with exit code 1 and suggests close matches.
 
 ## [0.18.0] - 2026-12-29 — cluster status, readable storage and Ceph tables
 
