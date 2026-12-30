@@ -73,6 +73,7 @@ func readableServer(t *testing.T) *httptest.Server {
 		"/nodes/pve-01/storage":              nodeStorages,
 		"/nodes/pve-01/storage/local/status": localStatus,
 		"/cluster/resources?type=storage":    usageRows,
+		"/cluster/resources?type=node":       `[{"node":"pve-01","status":"online"},{"node":"pve-02","status":"online"},{"node":"pve-03","status":"online"}]`,
 		"/storage":                           `[{"storage":"local","type":"dir","content":"iso"}]`,
 		"/storage/local":                     localStatus,
 	})
@@ -298,6 +299,23 @@ func TestStorageTables(t *testing.T) {
 		"active,yes", "avail,3.0GiB", "content,iso", "enabled,yes", "shared,no", "total,4.0GiB", "type,dir", "used,1.0GiB", "percent,25.0%")
 	// The plain list is still the configuration.
 	wantRows(t, csvRows(t, srv, "storage", "list"), "local,dir,iso")
+}
+
+// PVE reports the storages of an offline node as available with old figures.
+func TestStorageUsageOfflineNode(t *testing.T) {
+	srv := payloadServer(t, map[string]string{
+		"/cluster/resources?type=storage": `[
+			{"storage":"local","node":"pve-01","plugintype":"dir","status":"available","shared":0,"disk":1073741824,"maxdisk":4294967296},
+			{"storage":"local","node":"pve-02","plugintype":"dir","status":"available","shared":0,"disk":1073741824,"maxdisk":4294967296},
+			{"storage":"rbd","node":"pve-01","plugintype":"rbd","status":"available","shared":1,"disk":0,"maxdisk":4294967296},
+			{"storage":"rbd","node":"pve-02","plugintype":"rbd","status":"available","shared":1,"disk":2147483648,"maxdisk":4294967296}]`,
+		"/cluster/resources?type=node": `[{"node":"pve-01","status":"offline"},{"node":"pve-02","status":"online"}]`,
+	})
+	wantRows(t, csvRows(t, srv, "storage", "list", "--usage"),
+		"local,pve-01,dir,node offline,,,",
+		"local,pve-02,dir,available,1.0GiB,4.0GiB,25.0%",
+		"rbd,pve-01,rbd,node offline,,,",
+		"rbd,(shared),rbd,available,2.0GiB,4.0GiB,50.0%")
 }
 
 func TestStorageStatusInactive(t *testing.T) {
