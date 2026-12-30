@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -112,33 +111,6 @@ func project(t Tabular, cols []string) Tabular {
 		out.Rows = append(out.Rows, nr)
 	}
 	return out
-}
-
-func sortRows(t *Tabular, spec string) {
-	name, desc := spec, false
-	if strings.HasSuffix(strings.ToLower(spec), ":desc") {
-		name = spec[:len(spec)-5]
-		desc = true
-	} else if strings.HasSuffix(strings.ToLower(spec), ":asc") {
-		name = spec[:len(spec)-4]
-	}
-	col := -1
-	for i, c := range t.Columns {
-		if strings.EqualFold(c, name) {
-			col = i
-			break
-		}
-	}
-	if col < 0 {
-		return
-	}
-	sort.SliceStable(t.Rows, func(a, b int) bool {
-		less := t.Rows[a][col] < t.Rows[b][col]
-		if desc {
-			return !less
-		}
-		return less
-	})
 }
 
 func writeJSON(w io.Writer, v any) error {
