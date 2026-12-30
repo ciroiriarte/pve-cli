@@ -34,6 +34,7 @@ the current provider, before any request is sent, rather than guessing.
 | `migrate` | ✅ | ✅ | one of PDM's supported operations (proxied) |
 | provisioning (`create`/`clone`/`config --set`/`delete`) | ✅ | ❌ | PDM has no provisioning API — target the cluster directly (`provider: pve`) |
 | guest extras (`resize`, `template`, `move-disk`/`move-volume`, `unlink`, `sendkey`, `cloudinit`, `agent`, `reset`) | ✅ | ➖ | provider-aware; `agent`/`cloudinit` are VM-only |
+| `vm unlock` | ✅ | ➖ | needs a root@pam ticket login; no API equivalent for containers |
 | `pool`, `ha`, `node service/apt/network/subscription`, `storage status/content delete/prune-backups`, `backup job` | ✅ | ➖ | PVE daily-driver breadth (Tier 1); some `/access`, `/pools` paths also resolve on PDM |
 | `access` (user/group/token/role/acl/realm) | ✅ | ✅ | provider-agnostic — `/access/*` exists on both |
 | `storage`, `backup` | ✅ | ➖ | PVE-scoped today |

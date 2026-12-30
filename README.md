@@ -122,8 +122,8 @@ pc vm list -o json | jq '.[] | select(.status=="running") | .vmid'
 ```
 pc vm      list show status pending rrddata create clone migrate config snapshot
            resize move-disk unlink template cloudinit agent console
-           start stop shutdown reboot suspend resume reset delete
-pc ct      … (same verbs for LXC containers; move-volume instead of move-disk; alias: container)
+           start stop shutdown reboot suspend resume reset unlock delete
+pc ct      … (same verbs for LXC containers, except unlock; move-volume instead of move-disk; alias: container)
 pc guest   list show status | start stop shutdown reboot suspend resume console
            # unified VM + container view; lifecycle auto-detects VM vs CT by vmid
 pc node    list show | service apt network subscription
@@ -208,6 +208,7 @@ PDM-only, `pc datastore` is PBS-only); the matrix is in
 | Native Proxmox | pve-cli |
 |---|---|
 | `qm start 100` (on the node) | `pc vm start 100` |
+| `qm unlock 100` (on the node) | `pc vm unlock 100` |
 | `pct list` | `pc ct list` |
 | `pvesh get /nodes/pve1/qemu` | `pc vm list --node pve1` |
 | `pvesh create /nodes/pve1/qemu/100/clone -newid 200` | `pc vm clone 100 200` |

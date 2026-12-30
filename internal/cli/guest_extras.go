@@ -177,7 +177,7 @@ func newGuestExtraCmds(a *app, spec guestSpec) []*cobra.Command {
 		}
 		scope(sendkey)
 
-		cmds = append(cmds, reset, move, unlink, sendkey, newGuestCloudInitCmd(a, spec, base, scope), newGuestAgentCmd(a, spec, base, scope))
+		cmds = append(cmds, newVMUnlockCmd(a), reset, move, unlink, sendkey, newGuestCloudInitCmd(a, spec, base, scope), newGuestAgentCmd(a, spec, base, scope))
 	} else { // lxc
 		var mvVolume, mvStorage string
 		var mvDelete bool

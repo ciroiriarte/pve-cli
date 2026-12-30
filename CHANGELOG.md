@@ -6,6 +6,11 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Added**: `pc vm unlock` clears a stale lock on a VM, like `qm unlock`. It asks
+  first, and refuses while a task that may hold the lock is running or when the VM
+  is hibernated. PVE only, with a root@pam password login; Proxmox accepts neither
+  API tokens nor containers here (#77).
+
 ## [0.18.0] - 2026-12-29 — cluster status, readable storage and Ceph tables
 
 - **Changed (table/csv/value)**: `pc ceph health` prints a summary instead of

@@ -30,6 +30,7 @@ func init() {
 	reg("ct create", "POST", "/nodes/{node}/lxc")
 	regGuest("show/config", "GET", "/config") // also config (no --set)
 	regGuest("config --set", "PUT", "/config")
+	reg("vm config --set / unlock", "PUT", "/nodes/{node}/qemu/{vmid}/config")
 	regGuest("clone", "POST", "/clone")
 	regGuest("delete", "DELETE", "")
 	regGuest("migrate", "POST", "/migrate")

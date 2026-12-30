@@ -92,11 +92,20 @@ pc vm clone 100 200 --name web-02 --full --storage local-zfs --wait
 pc vm delete 200 --yes --purge --wait
 ```
 
-Is anything still working on a guest, e.g. before `qm unlock` on its node?
+Is anything still working on a guest?
 
 ```bash
 pc task list --running --vmid 100     # PVE; other users' tasks need Sys.Audit
 ```
+
+A backup of several guests runs as one task without a guest id, so `--vmid` doesn't
+find it. `pc vm unlock` looks for those too before it clears a stale lock:
+
+```bash
+pc vm unlock 100      # PVE; needs a root@pam password login, not an API token
+```
+
+Containers can't be unlocked through the API: run `pct unlock <vmid>` on the node.
 
 ## Disks, cloud-init, console
 
