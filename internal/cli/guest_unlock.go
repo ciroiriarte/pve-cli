@@ -22,11 +22,13 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 		Use:   "unlock <vmid>",
 		Short: "Clear a stale lock on a VM",
 		Long: "Clears the lock that an interrupted backup, migration, snapshot or clone left on a\n" +
-			"VM, as `qm unlock` does. PVE only, and only with a root@pam password login:\n" +
+			"VM, like `qm unlock`. PVE only, and only with a root@pam password login:\n" +
 			"Proxmox refuses API tokens here, root's included.\n\n" +
 			"Refused while a task that may hold the lock is running, and for a hibernated VM\n" +
 			"(lock \"suspended\"), which `pc vm start` resumes. Tasks on offline nodes, and work\n" +
 			"started on a node outside PVE's task system, can't be seen: check those first.\n\n" +
+			"Unlike `qm unlock`, this is a config update, so PVE also applies the other pending\n" +
+			"changes of a stopped VM, as it would at the next start.\n\n" +
 			"Containers can't be unlocked through the API; run `pct unlock <vmid>` on the node.",
 		Example: "  pc vm unlock 100",
 		Args:    cobra.ExactArgs(1),
@@ -55,8 +57,8 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Read the config before the tasks: if a task finishes in between, the
-			// digest no longer matches and PVE rejects the update.
+			// Read the config before the tasks: if a task finishes in between and
+			// drops its lock, the digest no longer matches and PVE rejects the update.
 			conf, err := readVMLock(ctx, p, base)
 			if err != nil {
 				return err
@@ -68,13 +70,27 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 				return nil
 			case "suspended":
 				return &protocol.APIError{Kind: protocol.KindConflict,
-					Message: fmt.Sprintf("%s is hibernated, not stuck: its \"suspended\" lock makes `pc vm start %d` resume it from the saved state", vm, g.VMID)}
+					Message: fmt.Sprintf("%s is hibernated, not stuck: `pc vm start %d` resumes it from the saved state", vm, g.VMID)}
 			}
-			if err := ensureNoLockTask(ctx, p, g, conf.Lock); err != nil {
+			if conf.Digest == "" {
+				return fmt.Errorf("PVE returned no config digest for %s, so a concurrent change couldn't be detected; not unlocking", vm)
+			}
+			if err := ensureNoLockTask(ctx, p, g, conf.Lock, true); err != nil {
 				return err
+			}
+			if conf.VMState != "" {
+				fmt.Fprintf(stderrWriter(), "warning: %s still has saved memory from an interrupted hibernation (%s), and its next start would load it. "+
+					"If the VM has run since, that can corrupt its disks: after unlocking, run `pc vm config %d --set delete=vmstate` before starting it\n", vm, conf.VMState, g.VMID)
 			}
 			if err := confirm(a, fmt.Sprintf("clear the %q lock on %s?", conf.Lock, vm)); err != nil {
 				return err
+			}
+			// A task may have started during the prompt. The digest doesn't show that:
+			// it hashes the config text, which is the same if the same lock is set again.
+			if !a.assumeYes {
+				if err := ensureNoLockTask(ctx, p, g, conf.Lock, false); err != nil {
+					return err
+				}
 			}
 			_, err = p.Raw(ctx, "PUT", base+"/config", url.Values{
 				"delete": {"lock"}, "skiplock": {"1"}, "digest": {conf.Digest},
@@ -82,6 +98,10 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 			if err != nil {
 				if strings.Contains(err.Error(), "checksum mismatch") {
 					return fmt.Errorf("%s changed after its lock was read, so nothing was unlocked; check `pc task list --running` and retry: %w", vm, err)
+				}
+				// PVE saves the config before it reports a pending change that failed.
+				if after, rerr := readVMLock(ctx, p, base); rerr == nil && after.Lock == "" {
+					return fmt.Errorf("%s is unlocked, but PVE reported an error while updating its config: %w", vm, err)
 				}
 				return err
 			}
@@ -99,8 +119,9 @@ func newVMUnlockCmd(a *app) *cobra.Command {
 }
 
 type vmLock struct {
-	Lock   string `json:"lock"`
-	Digest string `json:"digest"`
+	Lock    string `json:"lock"`
+	Digest  string `json:"digest"`
+	VMState string `json:"vmstate"` // saved memory of a hibernated VM
 }
 
 func readVMLock(ctx context.Context, p provider.Provider, base string) (vmLock, error) {
@@ -113,15 +134,18 @@ func readVMLock(ctx context.Context, p provider.Provider, base string) (vmLock, 
 }
 
 // ensureNoLockTask refuses when a running task may hold the VM's lock. All
-// online nodes are checked, because a migration runs on the source node.
-func ensureNoLockTask(ctx context.Context, p provider.Provider, g domain.Guest, lock string) error {
+// online nodes are checked, because a migration runs on the source node; warn
+// reports the offline ones.
+func ensureNoLockTask(ctx context.Context, p provider.Provider, g domain.Guest, lock string, warn bool) error {
 	nodes, err := p.ListNodes(ctx)
 	if err != nil {
 		return err
 	}
 	for _, n := range nodes {
 		if n.Status == "offline" {
-			fmt.Fprintf(stderrWriter(), "warning: node %s is offline; its tasks can't be checked\n", n.Name)
+			if warn {
+				fmt.Fprintf(stderrWriter(), "warning: node %s is offline; its tasks can't be checked\n", n.Name)
+			}
 			continue
 		}
 		tasks, err := p.ListTasks(ctx, provider.TaskFilter{Node: n.Name, Running: true})

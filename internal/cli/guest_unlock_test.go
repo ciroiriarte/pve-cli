@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,6 +18,10 @@ type unlockServer struct {
 	taskFail string            // node whose task list answers 500
 	putError string            // error text PVE answers to the PUT
 	keepLock bool              // the PUT succeeds without clearing the lock
+	digest   string            // config digest while locked
+	vmstate  string            // saved hibernation state, if any
+	taskLate string            // task that appears on pve-01 once both online nodes were asked
+	taskGets int
 	puts     []string
 	requests int
 }
@@ -24,7 +29,7 @@ type unlockServer struct {
 func newUnlockServer(t *testing.T, user string) *unlockServer {
 	t.Helper()
 	keyring.MockInit()
-	s := &unlockServer{lock: "backup", tasks: map[string]string{}}
+	s := &unlockServer{lock: "backup", digest: "d1", tasks: map[string]string{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests++
 		path := strings.TrimPrefix(r.URL.Path, "/api2/json")
@@ -34,7 +39,7 @@ func newUnlockServer(t *testing.T, user string) *unlockServer {
 		case path == "/cluster/resources", path == "/nodes":
 			w.Write([]byte(`{"data":[
 				{"type":"node","node":"pve-01","status":"online"},
-				{"type":"node","node":"pve-02","status":"online"},
+				{"type":"node","node":"pve-02","status":"unknown"},
 				{"type":"node","node":"pve-03","status":"offline"},
 				{"type":"qemu","vmid":100,"name":"web","node":"pve-01","status":"stopped"},
 				{"type":"lxc","vmid":200,"name":"ct1","node":"pve-02","status":"stopped"}]}`))
@@ -46,17 +51,17 @@ func newUnlockServer(t *testing.T, user string) *unlockServer {
 				w.Write([]byte(`{"data":{"digest":"d2"}}`))
 				return
 			}
-			fmt.Fprintf(w, `{"data":{"lock":%q,"digest":"d1"}}`, s.lock)
+			fmt.Fprintf(w, `{"data":{"lock":%q,"digest":%q,"vmstate":%q}}`, s.lock, s.digest, s.vmstate)
 		case path == "/nodes/pve-01/qemu/100/config" && r.Method == http.MethodPut:
 			_ = r.ParseForm()
 			s.puts = append(s.puts, r.Form.Encode())
+			if !s.keepLock {
+				s.lock = ""
+			}
 			if s.putError != "" {
 				w.WriteHeader(http.StatusInternalServerError)
 				fmt.Fprintf(w, `{"data":null,"message":%q}`, s.putError)
 				return
-			}
-			if !s.keepLock {
-				s.lock = ""
 			}
 			w.Write([]byte(`{"data":null}`))
 		case strings.HasSuffix(path, "/tasks"):
@@ -69,6 +74,11 @@ func newUnlockServer(t *testing.T, user string) *unlockServer {
 			}
 			if node == s.taskFail {
 				http.Error(w, `{"data":null}`, http.StatusInternalServerError)
+				return
+			}
+			s.taskGets++
+			if node == "pve-01" && s.taskGets > 2 && s.taskLate != "" {
+				fmt.Fprintf(w, `{"data":[%s]}`, s.taskLate)
 				return
 			}
 			fmt.Fprintf(w, `{"data":[%s]}`, s.tasks[node])
@@ -110,6 +120,58 @@ func TestVMUnlock(t *testing.T) {
 	}
 }
 
+// answer runs the command on a "terminal" and answers its prompt.
+func (s *unlockServer) answer(t *testing.T, reply string) (stderr string, err error) {
+	t.Helper()
+	tty, oerr := os.OpenFile(os.DevNull, os.O_WRONLY, 0) // isTTY only wants a character device
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	defer tty.Close()
+	withStdin(t, reply)
+	old := os.Stdout
+	os.Stdout = tty
+	defer func() { os.Stdout = old }()
+	root := NewRootCmd()
+	root.SetArgs([]string{"vm", "unlock", "100"})
+	stderr = captureStderr(t, func() { err = root.Execute() })
+	return stderr, err
+}
+
+func TestVMUnlockPrompt(t *testing.T) {
+	s := newUnlockServer(t, "root@pam")
+	if _, err := s.answer(t, "n\n"); err == nil || len(s.puts) != 0 {
+		t.Errorf("declined: err = %v, PUTs = %q", err, s.puts)
+	}
+	stderr, err := s.answer(t, "y\n")
+	if err != nil || len(s.puts) != 1 {
+		t.Errorf("accepted: err = %v, PUTs = %q", err, s.puts)
+	}
+	if n := strings.Count(stderr, "pve-03 is offline"); n != 1 {
+		t.Errorf("offline warning printed %d times:\n%s", n, stderr)
+	}
+
+	// The digest can't reveal a new job that set the same lock again.
+	s = newUnlockServer(t, "root@pam")
+	s.taskLate = runningTask("pve-01", "vzdump", "100")
+	stderr, err = s.answer(t, "y\n")
+	if err == nil || !strings.Contains(err.Error(), "running vzdump task") || len(s.puts) != 0 {
+		t.Errorf("task started during the prompt: err = %v, PUTs = %q", err, s.puts)
+	}
+	if !strings.Contains(stderr, "[y/N]") {
+		t.Errorf("the task check before the prompt refused already:\n%s", stderr)
+	}
+}
+
+func TestVMUnlockWarnsAboutSavedState(t *testing.T) {
+	s := newUnlockServer(t, "root@pam")
+	s.lock, s.vmstate = "suspending", "local:vm-100-state-suspend"
+	stderr, err := s.run(t, "100", "--yes")
+	if err != nil || !strings.Contains(stderr, "pc vm config 100 --set delete=vmstate") {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
+	}
+}
+
 // Every refusal happens before the PUT.
 func TestVMUnlockRefusals(t *testing.T) {
 	cases := []struct {
@@ -132,6 +194,7 @@ func TestVMUnlockRefusals(t *testing.T) {
 			s.lock = "clone"
 			s.tasks["pve-02"] = runningTask("pve-02", "qmclone", "300")
 		}, []string{"100", "--yes"}, "running qmclone task", ExitAPIServer},
+		{"no digest", func(s *unlockServer) { s.digest = "" }, []string{"100", "--yes"}, "no config digest", ExitGeneric},
 		{"unreadable tasks", func(s *unlockServer) { s.taskFail = "pve-02" }, []string{"100", "--yes"}, "reading tasks on node pve-02", ExitAPIServer},
 	}
 	for _, c := range cases {
@@ -157,7 +220,8 @@ func TestVMUnlockRefusals(t *testing.T) {
 func TestVMUnlockIgnoresUnrelatedTasks(t *testing.T) {
 	s := newUnlockServer(t, "root@pam")
 	s.tasks["pve-01"] = strings.Join([]string{
-		runningTask("pve-01", "vncproxy", "100"), // an open console
+		runningTask("pve-01", "vncproxy", "100"), // open consoles
+		runningTask("pve-01", "spiceproxy", "100"),
 		runningTask("pve-01", "vzdump", "101"),
 		runningTask("pve-01", "qmclone", "300"), // the lock isn't "clone"
 	}, ",")
@@ -178,7 +242,7 @@ func TestVMUnlockNotLocked(t *testing.T) {
 
 func TestVMUnlockNeedsRootTicket(t *testing.T) {
 	const want = "root@pam password login"
-	s := newUnlockServer(t, "admin@pve")
+	s := newUnlockServer(t, "ROOT@pam") // PVE compares the name exactly
 	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), want) || ExitCodeFor(err) != ExitAuthConfig {
 		t.Errorf("other user: err = %v", err)
 	}
@@ -197,12 +261,17 @@ func TestVMUnlockNeedsRootTicket(t *testing.T) {
 
 func TestVMUnlockFailures(t *testing.T) {
 	s := newUnlockServer(t, "root@pam")
-	s.putError = "checksum mismatch (file change by other user?)"
+	s.putError, s.keepLock = "checksum mismatch (file change by other user?)", true
 	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), "changed after its lock was read") || ExitCodeFor(err) != ExitAPIServer {
 		t.Errorf("digest mismatch: err = %v", err)
 	}
-	s.putError, s.keepLock = "", true
+	s.putError = ""
 	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), "still has") {
 		t.Errorf("lock kept: err = %v", err)
+	}
+	// PVE saved the config, then failed to apply another pending change.
+	s.putError, s.keepLock = "hotplug problem", false
+	if _, err := s.run(t, "100", "--yes"); err == nil || !strings.Contains(err.Error(), "is unlocked, but PVE reported an error") {
+		t.Errorf("pending change failed: err = %v", err)
 	}
 }

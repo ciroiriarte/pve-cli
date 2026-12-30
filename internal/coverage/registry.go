@@ -30,6 +30,7 @@ func init() {
 	reg("ct create", "POST", "/nodes/{node}/lxc")
 	regGuest("show/config", "GET", "/config") // also config (no --set)
 	regGuest("config --set", "PUT", "/config")
+	reg("vm config --set / unlock", "PUT", "/nodes/{node}/qemu/{vmid}/config")
 	regGuest("clone", "POST", "/clone")
 	regGuest("delete", "DELETE", "")
 	regGuest("migrate", "POST", "/migrate")
@@ -192,7 +193,6 @@ func init() {
 	regGuest("template", "POST", "/template")
 	// qemu-only guest extras
 	reg("vm reset", "POST", "/nodes/{node}/qemu/{vmid}/status/reset")
-	reg("vm unlock", "PUT", "/nodes/{node}/qemu/{vmid}/config")
 	reg("vm move-disk", "POST", "/nodes/{node}/qemu/{vmid}/move_disk")
 	reg("vm unlink", "PUT", "/nodes/{node}/qemu/{vmid}/unlink")
 	reg("vm sendkey", "PUT", "/nodes/{node}/qemu/{vmid}/sendkey")
