@@ -6,6 +6,8 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29 — clear stale VM locks
+
 - **Added**: `pc vm unlock` clears a stale lock on a VM, like `qm unlock`. It asks
   first, and refuses while a task that may hold the lock is running or when the VM
   is hibernated. PVE only, with a root@pam password login; Proxmox accepts neither
