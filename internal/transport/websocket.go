@@ -47,10 +47,11 @@ func (c *Client) DialWebsocket(ctx context.Context, path string, query url.Value
 	d := websocket.Dialer{TLSClientConfig: c.tlsConf, HandshakeTimeout: 15 * time.Second, Subprotocols: []string{"binary"}}
 	conn, resp, err := d.DialContext(ctx, u.String(), hdr)
 	if err != nil {
+		target := u.Scheme + "://" + u.Host + u.Path // the query carries the console ticket
 		if resp != nil {
-			return nil, fmt.Errorf("websocket dial %s: %w (HTTP %d)", u.Redacted(), err, resp.StatusCode)
+			return nil, fmt.Errorf("websocket dial %s: %w (HTTP %d)", target, err, resp.StatusCode)
 		}
-		return nil, fmt.Errorf("websocket dial %s: %w", u.Redacted(), err)
+		return nil, fmt.Errorf("websocket dial %s: %w", target, err)
 	}
 	return conn, nil
 }

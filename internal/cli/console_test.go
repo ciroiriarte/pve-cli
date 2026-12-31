@@ -50,12 +50,15 @@ func TestRunConsoleInputFraming(t *testing.T) {
 	defer close(conn.blockCh)
 	in := bytes.NewReader([]byte{'h', 'i', consoleQuit})
 
-	if err := runConsole(conn, "root@pam", "PVE:tkt", in, io.Discard, 80, 24); err != nil {
+	if _, err := consoleLogin(conn, "root@pam!ci", "PVEVNC:tkt"); err != nil {
+		t.Fatalf("consoleLogin: %v", err)
+	}
+	if err := runConsole(conn, in, io.Discard, 80, 24); err != nil {
 		t.Fatalf("runConsole: %v", err)
 	}
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	if len(conn.writes) == 0 || conn.writes[0] != "root@pam:PVE:tkt\n" {
+	if len(conn.writes) == 0 || conn.writes[0] != "root@pam!ci:PVEVNC:tkt\n" {
 		t.Fatalf("first write must be the auth frame; got %v", conn.writes)
 	}
 	j := strings.Join(conn.writes, "|")
@@ -70,12 +73,12 @@ func TestRunConsoleInputFraming(t *testing.T) {
 // TestRunConsoleOutputBridge: input blocks, so runConsole returns only on the
 // reader's EOF after the server output is written — deterministic output check.
 func TestRunConsoleOutputBridge(t *testing.T) {
-	conn := &fakeConn{reads: [][]byte{[]byte("OK"), []byte("hello-from-server")}}
+	conn := &fakeConn{reads: [][]byte{[]byte("hello-from-server")}}
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	var out bytes.Buffer
 
-	if err := runConsole(conn, "u", "t", pr, &out, 0, 0); err != nil {
+	if err := runConsole(conn, pr, &out, 0, 0); err != nil {
 		t.Fatalf("runConsole: %v", err)
 	}
 	if !strings.Contains(out.String(), "hello-from-server") {
@@ -83,22 +86,42 @@ func TestRunConsoleOutputBridge(t *testing.T) {
 	}
 }
 
-func TestRunConsoleRejectsBadAuth(t *testing.T) {
-	conn := &fakeConn{reads: [][]byte{[]byte("authentication failure")}}
-	err := runConsole(conn, "u", "t", bytes.NewReader(nil), io.Discard, 0, 0)
-	if err == nil || !strings.Contains(err.Error(), "rejected") {
-		t.Fatalf("expected auth rejection, got %v", err)
+// A refused login names the server versions that accept tokens, but only when a
+// token was used. Old servers close the websocket instead of answering.
+func TestConsoleLoginRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		reads [][]byte
+		want  string
+	}{
+		"rejected": {[][]byte{[]byte("authentication failure")}, "rejected"},
+		"closed":   {nil, "console auth: EOF"},
+	} {
+		for auth, hint := range map[string]bool{"token": true, "ticket": false} {
+			_, err := consoleLogin(&fakeConn{reads: c.reads}, "u", "t")
+			err = consoleTokenHint(auth, err)
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "qemu-server 9.1.7") != hint {
+				t.Errorf("%s/%s: err = %v", name, auth, err)
+			}
+		}
 	}
 }
 
-// Proxmox rejects API tokens on the console websocket (verified live: the
-// upgrade succeeds then the server closes with 1006). The command must fail
-// early with actionable guidance instead of a cryptic websocket error.
-func TestConsoleRejectsTokenAuth(t *testing.T) {
+// The server's "OK" and the first console output can share one message.
+func TestConsoleLoginKeepsEarlyOutput(t *testing.T) {
+	for msg, want := range map[string]string{"OK": "", "OKlogin: ": "login: "} {
+		out, err := consoleLogin(&fakeConn{reads: [][]byte{[]byte(msg)}}, "u", "t")
+		if err := consoleTokenHint("token", err); err != nil || string(out) != want {
+			t.Errorf("%q: output = %q, err = %v, want %q", msg, out, err, want)
+		}
+	}
+}
+
+// Token auth is no longer refused up front; the next check is the terminal.
+func TestConsoleAllowsTokenAuth(t *testing.T) {
 	srv := fakeServer(t)
 	defer srv.Close()
 	_, err := runCLI(t, withCreds(srv, "vm", "console", "100")...)
-	if err == nil || !strings.Contains(err.Error(), "requires ticket auth") {
-		t.Fatalf("expected token-auth console rejection, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("err = %v, want the terminal check", err)
 	}
 }

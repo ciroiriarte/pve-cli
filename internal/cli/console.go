@@ -42,20 +42,38 @@ func termproxyParams(kind domain.GuestKind, serial int) url.Values {
 	return url.Values{"serial": {fmt.Sprintf("serial%d", serial)}}
 }
 
-// runConsole performs the termproxy auth handshake then bridges in<->conn<->out
-// until EOF, the quit byte, or a websocket error. It is transport-agnostic for
-// testability.
-func runConsole(conn wsConn, user, ticket string, in io.Reader, out io.Writer, cols, rows int) error {
+// consoleLogin performs the termproxy auth handshake. It returns any console
+// output that arrived in the same message as the server's "OK".
+func consoleLogin(conn wsConn, user, ticket string) ([]byte, error) {
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(user+":"+ticket+"\n")); err != nil {
-		return fmt.Errorf("console auth: %w", err)
+		return nil, fmt.Errorf("console auth: %w", err)
 	}
 	_, msg, err := conn.ReadMessage()
 	if err != nil {
-		return fmt.Errorf("console auth: %w", err)
+		return nil, fmt.Errorf("console auth: %w", err)
 	}
-	if string(bytes.TrimSpace(msg)) != "OK" {
-		return fmt.Errorf("console authentication rejected: %q", msg)
+	output, ok := bytes.CutPrefix(msg, []byte("OK"))
+	if !ok {
+		return nil, fmt.Errorf("console authentication rejected: %q", msg)
 	}
+	return output, nil
+}
+
+// consoleTokenHint explains a failed login under token auth. Older servers
+// accept the websocket, then drop it when the user is a token (Proxmox #6079).
+// What counts is the node serving the API, which reaches the guest over SSH.
+// The package versions aren't readable with every token, so the login is tried
+// first rather than checked up front.
+func consoleTokenHint(authType string, err error) error {
+	if err == nil || authType != "token" {
+		return err
+	}
+	return fmt.Errorf("%w\nthe server may be too old for API tokens here: console access with one needs qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers) or newer on the server pc connects to; on older ones log in with a password: `pc auth login --user`", err)
+}
+
+// runConsole bridges in<->conn<->out until EOF, the quit byte, or a websocket
+// error. It is transport-agnostic for testability.
+func runConsole(conn wsConn, in io.Reader, out io.Writer, cols, rows int) error {
 	if cols > 0 && rows > 0 {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("2:%d:%d:", cols, rows)))
 	}
@@ -98,7 +116,7 @@ func runConsole(conn wsConn, user, ticket string, in io.Reader, out io.Writer, c
 			}
 		}
 	}()
-	err = <-done
+	err := <-done
 	if err == io.EOF {
 		return nil
 	}
@@ -113,8 +131,9 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 		Short: fmt.Sprintf("Attach to a %s serial console (Ctrl-] to quit)", spec.label),
 		Long: "Opens an interactive console over a websocket (termproxy). A VM must have a\n" +
 			"serial port configured (e.g. `--set serial0=socket`); a container needs no\n" +
-			"setup. PVE provider only, and requires ticket auth (user/password) — Proxmox does not accept API\n" +
-			"tokens on the console websocket. Ctrl-] detaches.",
+			"setup. PVE provider only. API tokens need qemu-server 9.1.7 (VMs) or\n" +
+			"pve-container 6.1.3 (containers) or newer on the server pc connects to;\n" +
+			"older ones only accept a password login. Ctrl-] detaches.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := a.Provider()
@@ -123,12 +142,6 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 			}
 			if p.Name() != "pve" {
 				return fmt.Errorf("console is only available with the pve provider (not %s)", p.Name())
-			}
-			// Proxmox rejects API tokens on the console websocket (the upgrade
-			// succeeds then the server closes the connection); the vncwebsocket
-			// data channel requires ticket/cookie auth. Fail early and clearly.
-			if a.settings.AuthType == "token" {
-				return fmt.Errorf("the serial console requires ticket auth (user/password); Proxmox does not accept API tokens on the console websocket — use a ticket-auth profile or `pc auth login --user`")
 			}
 			if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 				return fmt.Errorf("console requires an interactive terminal (stdin/stdout must be a TTY)")
@@ -170,9 +183,14 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 				return err
 			}
 
-			// 3. raw local terminal + bridge. Defer order matters (LIFO): register
+			// 3. log in, then raw local terminal + bridge. Defer order matters (LIFO): register
 			// Restore first, then Close, so Close runs first on exit — the output
 			// goroutine stops before the terminal is restored (no stray frame).
+			output, err := consoleLogin(conn, t.User, t.Ticket)
+			if err != nil {
+				conn.Close()
+				return consoleTokenHint(a.settings.AuthType, err)
+			}
 			fmt.Fprintf(stderrWriter(), "connected to %s %d serial console — press Ctrl-] to quit\n", spec.label, g.VMID)
 			fd := int(os.Stdin.Fd())
 			oldState, err := term.MakeRaw(fd)
@@ -182,8 +200,9 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 			}
 			defer term.Restore(fd, oldState)
 			defer conn.Close()
+			_, _ = os.Stdout.Write(output)
 			cols, rows, _ := term.GetSize(int(os.Stdout.Fd()))
-			return runConsole(conn, t.User, t.Ticket, os.Stdin, os.Stdout, cols, rows)
+			return runConsole(conn, os.Stdin, os.Stdout, cols, rows)
 		},
 	}
 	cmd.Flags().StringVar(&node, "node", "", "node hosting the guest")

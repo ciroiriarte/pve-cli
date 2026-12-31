@@ -77,7 +77,7 @@ pc node/guest list -o json | jq '.[]|select(.status=="running")|.vmid'
 # it resolves the type from the vmid and routes accordingly.
 pc guest show 102 ; pc guest status 102      # works for a VM or a CT
 pc guest start 102 ; pc guest stop 102 --yes # same verbs, type auto-detected
-pc guest console 100                          # serial console (PVE, ticket auth)
+pc guest console 100                          # serial console (PVE only)
 ```
 
 ## Lifecycle (every mutation supports `--wait`/`--no-wait`/`--wait-timeout`)
@@ -117,7 +117,7 @@ pc vm config 100 --set memory=4096 --set cores=4
 pc vm cloudinit 100                   # pending cloud-init changes
 pc vm cloudinit 100 --dump user       # rendered user-data
 pc vm cloudinit 100 --regenerate
-pc vm console 100                     # serial console (ticket auth; Ctrl-] to detach)
+pc vm console 100                     # serial console (Ctrl-] to detach)
 pc vm template 100 --yes              # convert to a template
 ```
 
