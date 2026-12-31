@@ -342,6 +342,26 @@ func TestStorageUsageAllNodesOffline(t *testing.T) {
 	}
 }
 
+// PVE reports a node without recent statistics as "unknown". Its figures may be
+// old, so an online node's row wins; they are still used if there is no other.
+func TestStorageUsageUnknownNode(t *testing.T) {
+	rows := []map[string]any{
+		{"storage": "rbd", "node": "pve-01", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 1073741824.0, "maxdisk": 4294967296.0},
+		{"storage": "rbd", "node": "pve-02", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 2147483648.0, "maxdisk": 4294967296.0},
+	}
+	for _, c := range []struct{ first, second, used, pct string }{
+		{"unknown", "online", "2.0GiB", "50.0%"},
+		{"online", "unknown", "1.0GiB", "25.0%"},
+		{"unknown", "offline", "1.0GiB", "25.0%"},
+	} {
+		nodes := []map[string]any{{"node": "pve-01", "status": c.first}, {"node": "pve-02", "status": c.second}}
+		want := []string{"rbd", "(shared)", "rbd", "available", c.used, "4.0GiB", c.pct}
+		if got := storageUsageTable(rows, nodes).Rows[0]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s/%s: row = %q, want %q", c.first, c.second, got, want)
+		}
+	}
+}
+
 func TestStorageStatusInactive(t *testing.T) {
 	srv := payloadServer(t, map[string]string{"/nodes/pve-01/storage/nfs/status": `{"active":0,"used":0,"avail":0,"total":0}`})
 	wantRows(t, csvRows(t, srv, "storage", "status", "nfs", "--node", "pve-01"), "active,no", "avail,", "total,", "used,")

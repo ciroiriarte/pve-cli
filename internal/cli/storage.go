@@ -108,13 +108,12 @@ func storageUsageTable(rows, nodes []map[string]any) output.Tabular {
 		}
 		return str(sorted[i]["node"]) < str(sorted[j]["node"])
 	})
-	offline := map[string]bool{}
+	nodeStatus := map[string]string{} // online, offline or unknown
 	for _, n := range nodes {
-		if str(n["status"]) == "offline" {
-			offline[str(n["node"])] = true
-		}
+		nodeStatus[str(n["node"])] = str(n["status"])
 	}
-	shared := map[string]int{} // storage → its row
+	shared := map[string]int{}        // storage → its row
+	sharedFrom := map[string]string{} // storage → node that row came from
 	for _, r := range sorted {
 		name, node := str(r["storage"]), str(r["node"])
 		used, total := "", ""
@@ -122,19 +121,21 @@ func storageUsageTable(rows, nodes []map[string]any) output.Tabular {
 			used, total = bytesCell(r["disk"]), bytesCell(r["maxdisk"])
 		}
 		row := []string{name, node, str(r["plugintype"]), str(r["status"]), used, total, percentCell(r["disk"], r["maxdisk"])}
-		if offline[node] {
+		if nodeStatus[node] == "offline" {
 			t.Rows = append(t.Rows, []string{name, node, str(r["plugintype"]), "node offline", "", "", ""})
 			continue
 		}
 		if num(r["shared"]) == 1 && str(r["status"]) == "available" {
 			row[1] = "(shared)"
 			if i, seen := shared[name]; seen {
-				if t.Rows[i][4] == "" { // that node reported no usage
-					t.Rows[i] = row
+				// Prefer a row with usage, then one from a node known to be online.
+				better := nodeStatus[node] == "online" && nodeStatus[sharedFrom[name]] != "online"
+				if used != "" && (t.Rows[i][4] == "" || better) {
+					t.Rows[i], sharedFrom[name] = row, node
 				}
 				continue
 			}
-			shared[name] = len(t.Rows)
+			shared[name], sharedFrom[name] = len(t.Rows), node
 		}
 		t.Rows = append(t.Rows, row)
 	}
