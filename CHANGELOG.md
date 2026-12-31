@@ -6,6 +6,10 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Fixed**: `pc storage list --usage` showed storages on an offline node as
+  available, with old figures, because PVE keeps returning them. The table now
+  says `node offline`. json/yaml is unchanged.
+
 ## [0.19.0] - 2026-12-29 — clear stale VM locks
 
 - **Added**: `pc vm unlock` clears a stale lock on a VM, like `qm unlock`. It asks

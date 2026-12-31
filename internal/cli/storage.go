@@ -96,8 +96,10 @@ func nodeStorageTable(rows []map[string]any) output.Tabular {
 }
 
 // storageUsageTable shows /cluster/resources?type=storage. A shared storage
-// gets one row, plus one for each node where it isn't available.
-func storageUsageTable(rows []map[string]any) output.Tabular {
+// gets one row, plus one for each node where it isn't available. PVE keeps
+// returning the last known figures of an offline node as "available", so those
+// rows say "node offline" and show no usage.
+func storageUsageTable(rows, nodes []map[string]any) output.Tabular {
 	t := output.Tabular{Columns: []string{"storage", "node", "type", "status", "used", "total", "percent"}, Raw: rows}
 	sorted := slices.Clone(rows) // Raw keeps PVE's order
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -106,7 +108,12 @@ func storageUsageTable(rows []map[string]any) output.Tabular {
 		}
 		return str(sorted[i]["node"]) < str(sorted[j]["node"])
 	})
-	shared := map[string]int{} // storage → its row
+	nodeStatus := map[string]string{} // online, offline or unknown
+	for _, n := range nodes {
+		nodeStatus[str(n["node"])] = str(n["status"])
+	}
+	shared := map[string]int{}        // storage → its row
+	sharedFrom := map[string]string{} // storage → node that row came from
 	for _, r := range sorted {
 		name, node := str(r["storage"]), str(r["node"])
 		used, total := "", ""
@@ -114,15 +121,21 @@ func storageUsageTable(rows []map[string]any) output.Tabular {
 			used, total = bytesCell(r["disk"]), bytesCell(r["maxdisk"])
 		}
 		row := []string{name, node, str(r["plugintype"]), str(r["status"]), used, total, percentCell(r["disk"], r["maxdisk"])}
+		if nodeStatus[node] == "offline" {
+			t.Rows = append(t.Rows, []string{name, node, str(r["plugintype"]), "node offline", "", "", ""})
+			continue
+		}
 		if num(r["shared"]) == 1 && str(r["status"]) == "available" {
 			row[1] = "(shared)"
 			if i, seen := shared[name]; seen {
-				if t.Rows[i][4] == "" { // that node reported no usage
-					t.Rows[i] = row
+				// Prefer a row with usage, then one from a node known to be online.
+				better := nodeStatus[node] == "online" && nodeStatus[sharedFrom[name]] != "online"
+				if used != "" && (t.Rows[i][4] == "" || better) {
+					t.Rows[i], sharedFrom[name] = row, node
 				}
 				continue
 			}
-			shared[name] = len(t.Rows)
+			shared[name], sharedFrom[name] = len(t.Rows), node
 		}
 		t.Rows = append(t.Rows, row)
 	}
@@ -164,7 +177,8 @@ func newStorageCmd(a *app) *cobra.Command {
 		Long: "Lists the storage configuration. --usage shows how full each storage is across\n" +
 			"the cluster, and --node shows one node's storages with their usage.\n\n" +
 			"PVE reports a shared storage once per node. The --usage table shows it once,\n" +
-			"plus a row for each node where it isn't available; json/yaml has every row.",
+			"plus a row for each node where it isn't available. json/yaml has every row as\n" +
+			"PVE returns it, including old figures for offline nodes.",
 		Example: "  pc storage list\n" +
 			"  pc storage list --usage\n" +
 			"  pc storage list --node pve-01",
@@ -181,7 +195,14 @@ func newStorageCmd(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return a.render(storageUsageTable(rows))
+				var nodes []map[string]any
+				if !a.machineOutput() { // only the table uses them
+					nodes, err = getRows(cmd.Context(), p, "/cluster/resources", url.Values{"type": {"node"}})
+					if err != nil {
+						return err
+					}
+				}
+				return a.render(storageUsageTable(rows, nodes))
 			}
 			if listNode != "" {
 				rows, err := getRows(cmd.Context(), p, fmt.Sprintf("/nodes/%s/storage", listNode), nil)
