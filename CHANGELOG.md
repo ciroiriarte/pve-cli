@@ -6,6 +6,8 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-30 — API tokens for guest consoles
+
 - **Added**: `pc vm console` and `pc ct console` accept API tokens. The server pc
   connects to needs qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers);
   older ones refuse the login, and the error says so (#79).
