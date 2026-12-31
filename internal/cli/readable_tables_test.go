@@ -343,7 +343,7 @@ func TestStorageUsageAllNodesOffline(t *testing.T) {
 }
 
 // PVE reports a node without recent statistics as "unknown". Its figures may be
-// old, so an online node's row wins; they are still used if there is no other.
+// old, so an online node's figures win; they are still used if no online node has any.
 func TestStorageUsageUnknownNode(t *testing.T) {
 	rows := []map[string]any{
 		{"storage": "rbd", "node": "pve-01", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 1073741824.0, "maxdisk": 4294967296.0},
@@ -359,6 +359,21 @@ func TestStorageUsageUnknownNode(t *testing.T) {
 		if got := storageUsageTable(rows, nodes).Rows[0]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s/%s: row = %q, want %q", c.first, c.second, got, want)
 		}
+	}
+}
+
+func TestStorageUsageOnlineNodeWithoutFigures(t *testing.T) {
+	empty := map[string]any{"storage": "rbd", "node": "pve-01", "plugintype": "rbd", "status": "available", "shared": 1.0}
+	full := map[string]any{"storage": "rbd", "node": "pve-02", "plugintype": "rbd", "status": "available", "shared": 1.0, "disk": 2147483648.0, "maxdisk": 4294967296.0}
+	nodes := []map[string]any{{"node": "pve-01", "status": "online"}, {"node": "pve-02", "status": "unknown"}}
+	want := [][]string{{"rbd", "(shared)", "rbd", "available", "2.0GiB", "4.0GiB", "50.0%"}}
+	if got := storageUsageTable([]map[string]any{empty, full}, nodes).Rows; !reflect.DeepEqual(got, want) {
+		t.Errorf("online first: rows = %q, want %q", got, want)
+	}
+	empty["node"], full["node"] = "pve-02", "pve-01"
+	nodes[0]["status"], nodes[1]["status"] = "unknown", "online"
+	if got := storageUsageTable([]map[string]any{empty, full}, nodes).Rows; !reflect.DeepEqual(got, want) {
+		t.Errorf("unknown first: rows = %q, want %q", got, want)
 	}
 }
 
