@@ -44,7 +44,7 @@ the current provider, before any request is sent, rather than guessing.
 | `firewall` (cluster/node/guest via `--node`/`--vmid`) | ✅ | ➖ | rules/aliases/ipset/options/groups/macros |
 | `ceph` | ✅* | ✅ | PVE: node-scoped management (`--node`: osd/pool/service/config/health). PDM: cross-cluster monitoring (`<cluster>`) |
 | `pbs`, `subscription`, `server`, `resources`, `auto-install` | ❌ | ✅ | PDM control-plane domains; refused on PVE. Reads + confirm-gated writes |
-| `console` | ✅ | ❌ | PVE only, ticket auth required (Proxmox rejects tokens on the console websocket) |
+| `console` | ✅ | ❌ | PVE only; API tokens need qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers) on the server pc connects to; older ones need a password login |
 | `raw` | ✅ | ✅ | walks the backend's own embedded schema |
 | `api` | ✅ | ✅ | raw passthrough to either API |
 | `config`/`context`/`auth`/`plugin`/`version`/`completion` | ✅ | ✅ | local, backend-independent |

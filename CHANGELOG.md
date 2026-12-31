@@ -6,6 +6,9 @@ surface may change between minor releases.
 
 ## [Unreleased]
 
+- **Added**: `pc vm console` and `pc ct console` accept API tokens. The server pc
+  connects to needs qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers);
+  older ones refuse the login, and the error says so (#79).
 - **Fixed**: `pc storage list --usage` showed storages on an offline node as
   available, with old figures, because PVE keeps returning them. The table now
   says `node offline`. json/yaml is unchanged.
