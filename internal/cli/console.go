@@ -42,19 +42,21 @@ func termproxyParams(kind domain.GuestKind, serial int) url.Values {
 	return url.Values{"serial": {fmt.Sprintf("serial%d", serial)}}
 }
 
-// consoleLogin performs the termproxy auth handshake.
-func consoleLogin(conn wsConn, user, ticket string) error {
+// consoleLogin performs the termproxy auth handshake. It returns any console
+// output that arrived in the same message as the server's "OK".
+func consoleLogin(conn wsConn, user, ticket string) ([]byte, error) {
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(user+":"+ticket+"\n")); err != nil {
-		return fmt.Errorf("console auth: %w", err)
+		return nil, fmt.Errorf("console auth: %w", err)
 	}
 	_, msg, err := conn.ReadMessage()
 	if err != nil {
-		return fmt.Errorf("console auth: %w", err)
+		return nil, fmt.Errorf("console auth: %w", err)
 	}
-	if string(bytes.TrimSpace(msg)) != "OK" {
-		return fmt.Errorf("console authentication rejected: %q", msg)
+	output, ok := bytes.CutPrefix(msg, []byte("OK"))
+	if !ok {
+		return nil, fmt.Errorf("console authentication rejected: %q", msg)
 	}
-	return nil
+	return output, nil
 }
 
 // consoleTokenHint explains a failed login under token auth. Older servers
@@ -66,7 +68,7 @@ func consoleTokenHint(authType string, err error) error {
 	if err == nil || authType != "token" {
 		return err
 	}
-	return fmt.Errorf("%w\nconsole access with an API token needs qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers) or newer on the server pc connects to; on older ones log in with a password: `pc auth login --user`", err)
+	return fmt.Errorf("%w\nthe server may be too old for API tokens here: console access with one needs qemu-server 9.1.7 (VMs) or pve-container 6.1.3 (containers) or newer on the server pc connects to; on older ones log in with a password: `pc auth login --user`", err)
 }
 
 // runConsole bridges in<->conn<->out until EOF, the quit byte, or a websocket
@@ -184,7 +186,8 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 			// 3. log in, then raw local terminal + bridge. Defer order matters (LIFO): register
 			// Restore first, then Close, so Close runs first on exit — the output
 			// goroutine stops before the terminal is restored (no stray frame).
-			if err := consoleLogin(conn, t.User, t.Ticket); err != nil {
+			output, err := consoleLogin(conn, t.User, t.Ticket)
+			if err != nil {
 				conn.Close()
 				return consoleTokenHint(a.settings.AuthType, err)
 			}
@@ -197,6 +200,7 @@ func newGuestConsoleCmd(a *app, spec guestSpec) *cobra.Command {
 			}
 			defer term.Restore(fd, oldState)
 			defer conn.Close()
+			_, _ = os.Stdout.Write(output)
 			cols, rows, _ := term.GetSize(int(os.Stdout.Fd()))
 			return runConsole(conn, os.Stdin, os.Stdout, cols, rows)
 		},

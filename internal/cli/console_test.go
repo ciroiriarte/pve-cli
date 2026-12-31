@@ -50,7 +50,7 @@ func TestRunConsoleInputFraming(t *testing.T) {
 	defer close(conn.blockCh)
 	in := bytes.NewReader([]byte{'h', 'i', consoleQuit})
 
-	if err := consoleLogin(conn, "root@pam!ci", "PVEVNC:tkt"); err != nil {
+	if _, err := consoleLogin(conn, "root@pam!ci", "PVEVNC:tkt"); err != nil {
 		t.Fatalf("consoleLogin: %v", err)
 	}
 	if err := runConsole(conn, in, io.Discard, 80, 24); err != nil {
@@ -97,14 +97,22 @@ func TestConsoleLoginRefused(t *testing.T) {
 		"closed":   {nil, "console auth: EOF"},
 	} {
 		for auth, hint := range map[string]bool{"token": true, "ticket": false} {
-			err := consoleTokenHint(auth, consoleLogin(&fakeConn{reads: c.reads}, "u", "t"))
+			_, err := consoleLogin(&fakeConn{reads: c.reads}, "u", "t")
+			err = consoleTokenHint(auth, err)
 			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "qemu-server 9.1.7") != hint {
 				t.Errorf("%s/%s: err = %v", name, auth, err)
 			}
 		}
 	}
-	if err := consoleTokenHint("token", consoleLogin(&fakeConn{reads: [][]byte{[]byte("OK")}}, "u", "t")); err != nil {
-		t.Errorf("accepted login: %v", err)
+}
+
+// The server's "OK" and the first console output can share one message.
+func TestConsoleLoginKeepsEarlyOutput(t *testing.T) {
+	for msg, want := range map[string]string{"OK": "", "OKlogin: ": "login: "} {
+		out, err := consoleLogin(&fakeConn{reads: [][]byte{[]byte(msg)}}, "u", "t")
+		if err := consoleTokenHint("token", err); err != nil || string(out) != want {
+			t.Errorf("%q: output = %q, err = %v, want %q", msg, out, err, want)
+		}
 	}
 }
 
