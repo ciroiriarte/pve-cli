@@ -1,4 +1,9 @@
 -------------------------------------------------------------------
+Wed Dec 30 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.20.0-1
+
+- API tokens for guest consoles
+
+-------------------------------------------------------------------
 Tue Dec 29 2026 Ciro Iriarte <ciro.iriarte+software@gmail.com> - 0.19.0-1
 
 - clear stale VM locks
